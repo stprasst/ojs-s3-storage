@@ -22,6 +22,7 @@
 use Illuminate\Database\Capsule\Manager as Capsule;
 
 import('lib.pkp.classes.plugins.GenericPlugin');
+import('lib.pkp.classes.core.JSONMessage');
 require_once __DIR__ . '/classes/S3Exception.inc.php';
 require_once __DIR__ . '/classes/S3Client.inc.php';
 require_once __DIR__ . '/classes/S3Adapter.inc.php';

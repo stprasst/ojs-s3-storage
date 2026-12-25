@@ -39,7 +39,7 @@
 
 		// Test connection against the values currently in the form.
 		$('#s3StorageTestBtn').on('click', function() {ldelim}
-			var url = '{url router=$smarty.const.ROUTE_COMPONENT op="manage" category="generic" plugin=$pluginName verb="test"}';
+			var url = '{url router=$smarty.const.ROUTE_COMPONENT op="manage" category="generic" plugin=$pluginName verb="test" escape=false}';
 			var notify = $('#s3StorageTestResult');
 			notify.removeClass('isTranslatedContent').text('{translate|escape:"javascript" key="plugins.generic.s3Storage.test.running"}');
 			$.post(url, {ldelim}
@@ -51,7 +51,7 @@
 				's3_usePathStyle': field('usePathStyle').is(':checked') ? 1 : 0,
 				's3_keyPrefix': field('keyPrefix').val(),
 				's3_verifySsl': field('verifySsl').is(':checked') ? 1 : 0,
-				'csrfToken': $('#s3StorageCsrf').val()
+				'csrfToken': field('csrfToken').val()
 			{rdelim}, function(json) {ldelim}
 				if (json && json.content && typeof json.content === 'object' && json.content.message) {ldelim}
 					notify.text(json.content.message);
@@ -60,8 +60,8 @@
 				{rdelim} else {ldelim}
 					notify.text('{translate|escape:"javascript" key="plugins.generic.s3Storage.test.fail"}');
 				{rdelim}
-			{rdelim}, 'json').fail(function() {ldelim}
-				notify.text('{translate|escape:"javascript" key="plugins.generic.s3Storage.test.fail"}');
+			{rdelim}, 'json').fail(function(xhr) {ldelim}
+				notify.text('{translate|escape:"javascript" key="plugins.generic.s3Storage.test.fail"} (HTTP ' + (xhr && xhr.status ? xhr.status : '?') + ')');
 			{rdelim});
 			return false;
 		{rdelim});
@@ -74,8 +74,8 @@
 		{rdelim}
 
 		function s3MigrateLoop() {ldelim}
-			var url = '{url router=$smarty.const.ROUTE_COMPONENT op="manage" category="generic" plugin=$pluginName verb="migrateBatch"}';
-			var csrf = $('#s3StorageCsrf').val();
+			var url = '{url router=$smarty.const.ROUTE_COMPONENT op="manage" category="generic" plugin=$pluginName verb="migrateBatch" escape=false}';
+			var csrf = field('csrfToken').val();
 			$.post(url, {ldelim} 'csrfToken': csrf {rdelim}, function(json) {ldelim}
 				if (!json || !json.status) {ldelim}
 					setMigrating(false);
@@ -140,8 +140,8 @@
 			if (!window.confirm('{translate|escape:"javascript" key="plugins.generic.s3Storage.migrate.resetConfirm"}')) {ldelim}
 				return false;
 			{rdelim}
-			var url = '{url router=$smarty.const.ROUTE_COMPONENT op="manage" category="generic" plugin=$pluginName verb="migrateReset"}';
-			$.post(url, {ldelim} 'csrfToken': $('#s3StorageCsrf').val() {rdelim}, function() {ldelim}
+			var url = '{url router=$smarty.const.ROUTE_COMPONENT op="manage" category="generic" plugin=$pluginName verb="migrateReset" escape=false}';
+			$.post(url, {ldelim} 'csrfToken': field('csrfToken').val() {rdelim}, function() {ldelim}
 				$('#s3StorageProgressBar').css('width', '0%');
 				$('#s3StorageProgressLabel').text('0 / {$migrateState.total|escape:"javascript"} (0%)');
 				$('#s3StorageCounters').html('');
@@ -155,7 +155,7 @@
 
 <form class="pkp_form" id="s3StorageSettingsForm" method="post" action="{url router=$smarty.const.ROUTE_COMPONENT op="manage" category="generic" plugin=$pluginName verb="settings" save=true}">
 	<div id="s3StorageSettings">
-		<input type="hidden" name="csrfToken" id="s3StorageCsrf" value="{csrf type="raw"}" />
+		{csrf}
 
 		{include file="controllers/notification/inPlaceNotification.tpl" notificationId="s3StorageSettingsFormNotification"}
 
