@@ -38,8 +38,9 @@ A **zero-dependency** generic site-wide plugin for **Open Journal Systems (OJS) 
 ## Key Features
 
 - **Stop local disk growth** — All new files handled by `PKPFileService` go directly into your S3/R2 bucket.
-- **Zero core modifications** — Uses official PKP hooks (`File::adapter`, `File::download`, and `ArticleSearchIndex::submissionFileChanged`), keeping OJS upgrades safe.
+- **Zero core modifications** — Uses official PKP hooks (`File::adapter`, `File::download`, `Decision::validate`, and `ArticleSearchIndex::submissionFileChanged`), keeping OJS upgrades safe.
 - **Zero external dependencies** — Includes a built-in AWS Signature Version 4 client (`S3Client`) written in pure PHP + `ext-curl` (no AWS SDK, no Composer install required).
+- **Editorial decision email attachments supported** — Automatically stages offloaded submission files just-in-time via `Decision::validate` when an editor attaches them to a decision email, then removes the temporary local copy at request shutdown.
 - **Three serving modes** — Choose between `proxy`, **short-lived `presigned` URL redirect** (keeps bucket 100% private while offloading hosting bandwidth), or public `redirect` (strictly scoped to published open-access galleys).
 - **Resumable batch migrator** — Built-in migration panel in Settings uploads existing local files in configurable batches, preserves MIME types, verifies object size, and optionally removes verified local copies.
 - **Large file support** — Files ≥ 64 MB automatically use S3 Multipart Upload in 16 MB chunks, keeping PHP memory usage low.
@@ -53,7 +54,8 @@ A **zero-dependency** generic site-wide plugin for **Open Journal Systems (OJS) 
 
 1. **Storage Adapter Swap (`File::adapter`)** — Replaces OJS's default `LocalFilesystemAdapter` with `S3Adapter` (League Flysystem v3). Existing database paths (`journals/1/articles/...`) map directly to S3 object keys (with an optional `keyPrefix`) — **no database schema changes**.
 2. **Download Serving (`File::download`)** — Runs *after* OJS enforces its own authentication and authorization checks, then serves the file via `proxy`, `presigned`, or `redirect`.
-3. **Resumable Migration** — Iterates through the `files` table in batches, checks if each object already exists with a matching size, uploads missing files with their stored `mimetype`, verifies the uploaded size, and optionally prunes local copies and empty directories.
+3. **Editorial Decision Email Attachments (`Decision::validate`)** — When an editor attaches an offloaded submission file to a decision email, the plugin streams the object temporarily into `files_dir` right before OJS sends the email, then automatically deletes the temporary copy and prunes empty directories at request shutdown.
+4. **Resumable Migration** — Iterates through the `files` table in batches, checks if each object already exists with a matching size, uploads missing files with their stored `mimetype`, verifies the uploaded size, and optionally prunes local copies and empty directories.
 
 ### What Intentionally Stays on Local Disk
 
@@ -81,7 +83,7 @@ The following small directories remain local because OJS core reads them directl
 
 ### Option 1: Install via OJS Plugin Upload (Recommended)
 
-1. Download the `s3Storage-v1.0.0.tar.gz` release archive from the **Releases** page.
+1. Download the `s3Storage-v1.1.0.tar.gz` release archive from the **Releases** page.
 2. Log in to OJS as a **Site Administrator**.
 3. Go to **Administration → Site Settings → Plugins → Installed Plugins → Upload A New Plugin**.
 4. Upload the `.tar.gz` archive and confirm installation.
@@ -350,7 +352,6 @@ Follow these steps in order to avoid downtime or broken downloads:
 ## Limitations
 
 - **Full-text file search indexing**: OJS's built-in PDF/DOC text extraction reads files directly from local disk, so `ArticleSearchIndex::submissionFileChanged` is skipped while offload is active. Metadata search (title, abstract, authors, keywords) continues to work normally.
-- **Editorial decision email attachments (`attachSubmissionFile`)**: OJS core attaches submission files by local filesystem path; avoid attaching submission files directly to editorial decision emails while offload is active.
 - **Issue galleys & library files**: Remain on local disk (see [What Intentionally Stays on Local Disk](#what-intentionally-stays-on-local-disk)).
 
 ---
@@ -377,10 +378,10 @@ OJS's **Upload A New Plugin** installer requires a `.tar.gz` archive whose top-l
 To build an OJS-ready release archive:
 
 ```bash
-git archive --format=tar.gz --prefix=s3Storage/ -o s3Storage-v1.0.0.tar.gz HEAD
+git archive --format=tar.gz --prefix=s3Storage/ -o s3Storage-v1.1.0.tar.gz HEAD
 ```
 
-Attach `s3Storage-v1.0.0.tar.gz` as a release asset on GitHub Releases.
+Attach `s3Storage-v1.1.0.tar.gz` as a release asset on GitHub Releases.
 
 ---
 

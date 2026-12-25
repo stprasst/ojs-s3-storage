@@ -35,6 +35,7 @@ use PKP\config\Config;
 use PKP\core\JSONMessage;
 use PKP\linkAction\LinkAction;
 use PKP\linkAction\request\AjaxModal;
+use PKP\mail\Mailable;
 use PKP\notification\PKPNotification;
 use PKP\plugins\GenericPlugin;
 use PKP\plugins\Hook;
@@ -59,6 +60,12 @@ class S3StoragePlugin extends GenericPlugin
     /** @var ?array cached site-level settings */
     private ?array $settingsCache = null;
 
+    /** @var array<int, string> local file paths temporarily staged from S3 for email attachments */
+    private array $stagedAttachmentFiles = [];
+
+    /** @var bool whether cleanupStagedFiles() has been registered as a shutdown callback */
+    private bool $cleanupRegistered = false;
+
     /**
      * @copydoc LazyLoadPlugin::register()
      */
@@ -74,6 +81,9 @@ class S3StoragePlugin extends GenericPlugin
         if ($this->getSetting(self::SITE_CONTEXT, 'offloadEnabled')) {
             Hook::add('File::adapter', [$this, 'callbackFileAdapter']);
             Hook::add('File::download', [$this, 'callbackFileDownload']);
+            // Stage offloaded submission files locally just-in-time when an
+            // editor attaches them to a decision email, then clean up at shutdown.
+            Hook::add('Decision::validate', [$this, 'callbackDecisionValidate']);
             // Full-text extraction of submission files reads the local
             // path directly; with offload there is no local copy, so skip
             // file-content indexing (metadata search keeps working).
@@ -327,6 +337,102 @@ class S3StoragePlugin extends GenericPlugin
         header('Pragma: public');
         $client->passthroughObject($path);
         exit;
+    }
+
+    /**
+     * Decision::validate — when an editorial decision passes validation and
+     * includes submission-file email attachments whose local copies were
+     * offloaded to S3, stream them into files_dir just-in-time so OJS's
+     * Mailable::attachSubmissionFile() succeeds without modifying core, then
+     * delete the staged copies at request shutdown.
+     */
+    public function callbackDecisionValidate($hookName, $args)
+    {
+        $errors = $args[0] ?? [];
+        $props = $args[1] ?? [];
+        if (!empty($errors) || empty($props['actions']) || !is_array($props['actions'])) {
+            return Hook::CONTINUE;
+        }
+
+        $submissionFileIds = [];
+        foreach ($props['actions'] as $action) {
+            if (!is_array($action) || empty($action['attachments']) || !is_array($action['attachments'])) {
+                continue;
+            }
+            foreach ($action['attachments'] as $attachment) {
+                if (is_array($attachment) && !empty($attachment[Mailable::ATTACHMENT_SUBMISSION_FILE])) {
+                    $submissionFileIds[] = (int) $attachment[Mailable::ATTACHMENT_SUBMISSION_FILE];
+                }
+            }
+        }
+        $submissionFileIds = array_values(array_unique(array_filter($submissionFileIds, fn (int $id) => $id > 0)));
+        if (empty($submissionFileIds)) {
+            return Hook::CONTINUE;
+        }
+
+        $client = $this->getClient();
+        if ($client === null) {
+            return Hook::CONTINUE;
+        }
+
+        $filesDirReal = realpath((string) Config::getVar('files', 'files_dir'));
+        if ($filesDirReal === false) {
+            return Hook::CONTINUE;
+        }
+        $rootNorm = rtrim(str_replace('\\', '/', $filesDirReal), '/');
+
+        $rows = DB::table('submission_files as sf')
+            ->join('files as f', 'f.file_id', '=', 'sf.file_id')
+            ->whereIn('sf.submission_file_id', $submissionFileIds)
+            ->get(['sf.submission_file_id', 'f.path']);
+
+        foreach ($rows as $row) {
+            $path = (string) $row->path;
+            $localPath = $this->resolveSafeFilesDirPath($rootNorm, $path);
+            if ($localPath === null || is_file($localPath)) {
+                // Unsafe path or already present on local disk — leave untouched.
+                continue;
+            }
+            $this->stageObjectLocally($client, $path, $localPath);
+        }
+
+        return Hook::CONTINUE;
+    }
+
+    /**
+     * Remove any temporary local files staged for editorial decision email
+     * attachments and prune empty directories created along the way.
+     */
+    public function cleanupStagedFiles(): void
+    {
+        if (empty($this->stagedAttachmentFiles)) {
+            return;
+        }
+        $files = $this->stagedAttachmentFiles;
+        $this->stagedAttachmentFiles = [];
+
+        $filesDirReal = realpath((string) Config::getVar('files', 'files_dir'));
+        if ($filesDirReal === false) {
+            return;
+        }
+        $rootNorm = rtrim(str_replace('\\', '/', $filesDirReal), '/');
+
+        foreach ($files as $stagedPath) {
+            $norm = str_replace('\\', '/', $stagedPath);
+            if (!str_starts_with($norm, $rootNorm . '/')) {
+                continue;
+            }
+            if (is_file($norm)) {
+                @unlink($norm);
+            }
+            $dir = dirname($norm);
+            while (str_starts_with($dir, $rootNorm . '/') && $dir !== $rootNorm) {
+                if (!@rmdir($dir)) {
+                    break;
+                }
+                $dir = dirname($dir);
+            }
+        }
     }
 
     /**
@@ -595,6 +701,93 @@ class S3StoragePlugin extends GenericPlugin
         $parts = parse_url($url);
         $scheme = strtolower((string) ($parts['scheme'] ?? ''));
         return in_array($scheme, ['http', 'https'], true) && !empty($parts['host']);
+    }
+
+    /**
+     * Stream an S3 object into a temporary local file inside files_dir so
+     * OJS core's Mailable::attachSubmissionFile() can read it, and schedule
+     * automatic cleanup on request shutdown.
+     */
+    private function stageObjectLocally(S3Client $client, string $objectKey, string $localPath): bool
+    {
+        $dir = dirname($localPath);
+        if (!is_dir($dir) && !@mkdir($dir, 0775, true) && !is_dir($dir)) {
+            error_log('s3Storage: unable to create staging directory "' . $dir . '" for email attachment.');
+            return false;
+        }
+
+        $tmpPath = $localPath . '.s3tmp.' . bin2hex(random_bytes(6));
+        $fp = @fopen($tmpPath, 'wb');
+        if ($fp === false) {
+            error_log('s3Storage: unable to open staging file "' . $tmpPath . '" for email attachment.');
+            return false;
+        }
+
+        try {
+            $client->getObject($objectKey, $fp);
+        } catch (S3Exception $e) {
+            if (is_resource($fp)) {
+                fclose($fp);
+            }
+            @unlink($tmpPath);
+            error_log('s3Storage: failed to stage email attachment "' . $objectKey . '" (' . $e->getMessage() . ')');
+            return false;
+        }
+
+        if (is_resource($fp)) {
+            fclose($fp);
+        }
+
+        if (!@rename($tmpPath, $localPath)) {
+            @unlink($tmpPath);
+            error_log('s3Storage: failed to move staged email attachment into place at "' . $localPath . '".');
+            return false;
+        }
+
+        $this->stagedAttachmentFiles[] = $localPath;
+        if (!$this->cleanupRegistered) {
+            $this->cleanupRegistered = true;
+            register_shutdown_function([$this, 'cleanupStagedFiles']);
+        }
+        return true;
+    }
+
+    /**
+     * Resolve a relative DB file path strictly within $rootNorm, rejecting
+     * traversal (".."), null bytes, drive paths, and symlinks escaping files_dir.
+     */
+    private function resolveSafeFilesDirPath(string $rootNorm, string $path): ?string
+    {
+        if ($path === '' || str_contains($path, "\0") || preg_match('#(^|[/\\\\])\.\.([/\\\\]|$)#', $path)) {
+            return null;
+        }
+        $rel = ltrim(str_replace('\\', '/', $path), '/');
+        if ($rel === '' || preg_match('#^[A-Za-z]:#', $rel)) {
+            return null;
+        }
+        $candidate = $rootNorm . '/' . $rel;
+        if (file_exists($candidate) || is_link($candidate)) {
+            $real = realpath($candidate);
+            if ($real === false) {
+                return null;
+            }
+            $realNorm = str_replace('\\', '/', $real);
+            return str_starts_with($realNorm, $rootNorm . '/') ? $realNorm : null;
+        }
+        // Check nearest existing ancestor directory is inside $rootNorm (guards against escaping symlinks)
+        $ancestor = dirname($candidate);
+        while ($ancestor !== $rootNorm && str_starts_with($ancestor, $rootNorm . '/') && !file_exists($ancestor)) {
+            $ancestor = dirname($ancestor);
+        }
+        $ancestorReal = realpath($ancestor);
+        if ($ancestorReal === false) {
+            return null;
+        }
+        $ancestorNorm = rtrim(str_replace('\\', '/', $ancestorReal), '/');
+        if ($ancestorNorm !== $rootNorm && !str_starts_with($ancestorNorm, $rootNorm . '/')) {
+            return null;
+        }
+        return $candidate;
     }
 
     /**
