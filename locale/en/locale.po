@@ -1,0 +1,176 @@
+# s3Storage plugin locale (English)
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "plugins.generic.s3Storage.displayName"
+msgstr "S3 Object Storage"
+
+msgid "plugins.generic.s3Storage.description"
+msgstr "Stores OJS submission files in S3-compatible object storage (AWS S3, Cloudflare R2, Wasabi, DigitalOcean Spaces, Backblaze B2, MinIO) and serves them from the bucket, freeing the web host's disk space. No core files are modified."
+
+msgid "plugins.generic.s3Storage.settings.title"
+msgstr "Bucket configuration"
+
+msgid "plugins.generic.s3Storage.settings.intro"
+msgstr "These settings apply to the whole installation (all journals). Create a bucket first, then generate an access key with read/write permission for it."
+
+msgid "plugins.generic.s3Storage.settings.provider"
+msgstr "Provider preset"
+
+msgid "plugins.generic.s3Storage.settings.provider.custom"
+msgstr "Custom / fill manually"
+
+msgid "plugins.generic.s3Storage.settings.provider.cloudflare_r2"
+msgstr "Cloudflare R2"
+
+msgid "plugins.generic.s3Storage.settings.provider.aws_s3"
+msgstr "Amazon S3"
+
+msgid "plugins.generic.s3Storage.settings.provider.wasabi"
+msgstr "Wasabi"
+
+msgid "plugins.generic.s3Storage.settings.provider.do_spaces"
+msgstr "DigitalOcean Spaces"
+
+msgid "plugins.generic.s3Storage.settings.provider.minio"
+msgstr "MinIO (self-hosted)"
+
+msgid "plugins.generic.s3Storage.settings.endpoint"
+msgstr "Endpoint"
+
+msgid "plugins.generic.s3Storage.settings.endpoint.description"
+msgstr "S3 API endpoint URL, e.g. https://s3.ap-southeast-1.amazonaws.com (AWS S3) or https://<ACCOUNT_ID>.r2.cloudflarestorage.com (Cloudflare R2)."
+
+msgid "plugins.generic.s3Storage.settings.bucket"
+msgstr "Bucket"
+
+msgid "plugins.generic.s3Storage.settings.region"
+msgstr "Region"
+
+msgid "plugins.generic.s3Storage.settings.accessKeyId"
+msgstr "Access key ID"
+
+msgid "plugins.generic.s3Storage.settings.secretAccessKey"
+msgstr "Secret access key"
+
+msgid "plugins.generic.s3Storage.settings.secretAccessKey.saved"
+msgstr "Saved — leave blank to keep the existing secret key."
+
+msgid "plugins.generic.s3Storage.settings.keyPrefix"
+msgstr "Key prefix (optional)"
+
+msgid "plugins.generic.s3Storage.settings.pathStyle"
+msgstr "Path-style addressing (checked for R2/Wasabi/MinIO; unchecked for AWS S3)"
+
+msgid "plugins.generic.s3Storage.settings.verifySsl"
+msgstr "Verify TLS certificate"
+
+msgid "plugins.generic.s3Storage.behavior.title"
+msgstr "Storage and serving behavior"
+
+msgid "plugins.generic.s3Storage.behavior.offload"
+msgstr "Store new files in the bucket (activate offload)"
+
+msgid "plugins.generic.s3Storage.behavior.offload.description"
+msgstr "When active, uploads go straight to the bucket and downloads are served from it; the local files directory stops growing. Activate after the existing files have been migrated below, and test the connection first."
+
+msgid "plugins.generic.s3Storage.behavior.serveMode"
+msgstr "Serving mode"
+
+msgid "plugins.generic.s3Storage.behavior.serveMode.proxy"
+msgstr "Proxy (stream through OJS)"
+
+msgid "plugins.generic.s3Storage.behavior.serveMode.presigned"
+msgstr "Presigned URL redirect (private bucket, saves hosting bandwidth — recommended)"
+
+msgid "plugins.generic.s3Storage.behavior.serveMode.redirect"
+msgstr "Public URL redirect (published open-access galleys only; requires public bucket)"
+
+msgid "plugins.generic.s3Storage.behavior.publicBaseUrl"
+msgstr "Public base URL (for redirect mode)"
+
+msgid "plugins.generic.s3Storage.behavior.publicBaseUrl.description"
+msgstr "The URL the bucket is published on, e.g. https://cdn.example.com or the bucket's r2.dev address. Files of published articles are redirected there so downloads do not use the hosting's bandwidth. Leave empty to always proxy."
+
+msgid "plugins.generic.s3Storage.migrate.title"
+msgstr "Migrate existing files"
+
+msgid "plugins.generic.s3Storage.migrate.intro"
+msgstr "Uploads the submission files already on this server into the bucket, in batches that resume automatically. Run it before activating offload. With the option above, verified local copies are deleted afterwards to free disk space."
+
+msgid "plugins.generic.s3Storage.migrate.start"
+msgstr "Start migration"
+
+msgid "plugins.generic.s3Storage.migrate.reset"
+msgstr "Reset progress"
+
+msgid "plugins.generic.s3Storage.migrate.running"
+msgstr "Migrating…"
+
+msgid "plugins.generic.s3Storage.migrate.done"
+msgstr "Migration finished."
+
+msgid "plugins.generic.s3Storage.migrate.requestError"
+msgstr "Request failed (network or server timeout). Click Start migration to resume from the last checkpoint."
+
+msgid "plugins.generic.s3Storage.migrate.resetDone"
+msgstr "Migration progress has been reset."
+
+msgid "plugins.generic.s3Storage.migrate.uploaded"
+msgstr "Uploaded"
+
+msgid "plugins.generic.s3Storage.migrate.inCloud"
+msgstr "Already in bucket"
+
+msgid "plugins.generic.s3Storage.migrate.localDeleted"
+msgstr "Local copies removed"
+
+msgid "plugins.generic.s3Storage.migrate.errors"
+msgstr "Errors"
+
+msgid "plugins.generic.s3Storage.migrate.deleteLocal"
+msgstr "Delete local files after a verified upload"
+
+msgid "plugins.generic.s3Storage.migrate.batchSize"
+msgstr "Files per batch"
+
+msgid "plugins.generic.s3Storage.test.button"
+msgstr "Test connection"
+
+msgid "plugins.generic.s3Storage.test.running"
+msgstr "Testing connection…"
+
+msgid "plugins.generic.s3Storage.test.ok"
+msgstr "Connection successful: the bucket is reachable and the credentials work."
+
+msgid "plugins.generic.s3Storage.test.fail"
+msgstr "Connection failed."
+
+msgid "plugins.generic.s3Storage.error.adminOnly"
+msgstr "Only site administrators may manage this plugin."
+
+msgid "plugins.generic.s3Storage.error.csrf"
+msgstr "Invalid request token. Reload the page and try again."
+
+msgid "plugins.generic.s3Storage.error.storageNotConfigured"
+msgstr "The storage bucket is not configured yet. Save the bucket settings first."
+
+msgid "plugins.generic.s3Storage.error.invalidEndpoint"
+msgstr "Endpoint must be a valid http(s)://host[:port] URL without a path or query string."
+
+msgid "plugins.generic.s3Storage.error.invalidBucket"
+msgstr "Bucket name is required and cannot contain spaces or slashes."
+
+msgid "plugins.generic.s3Storage.error.invalidRegion"
+msgstr "Region may only contain letters, digits, and hyphens (e.g. auto, ap-southeast-1)."
+
+msgid "plugins.generic.s3Storage.error.invalidServeMode"
+msgstr "Invalid serving mode selected."
+
+msgid "plugins.generic.s3Storage.error.invalidPublicBaseUrl"
+msgstr "Public base URL must be a valid http:// or https:// URL."

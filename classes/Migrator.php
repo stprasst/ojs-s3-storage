@@ -1,0 +1,235 @@
+<?php
+
+/**
+ * @file plugins/generic/s3Storage/classes/Migrator.php
+ *
+ * Copyright (c) 2026 Stefanus Eko Prasetyo
+ * Distributed under the GNU GPL v3. For full terms see the file LICENSE.
+ *
+ * @class Migrator
+ *
+ * @ingroup plugins_generic_s3Storage
+ *
+ * @brief Moves existing OJS submission files (the `files` table) from the
+ *  local files directory into the S3/R2 bucket, in resumable batches, and
+ *  optionally removes the local copies once they are verified remotely.
+ */
+
+namespace APP\plugins\generic\s3Storage\classes;
+
+use Illuminate\Support\Facades\DB;
+
+class Migrator
+{
+    /** state: cursor of the last processed files.file_id */
+    public const STATE_LAST_FILE_ID = 'lastFileId';
+    /** state: number of files uploaded during this run */
+    public const STATE_UPLOADED = 'uploaded';
+    /** state: number of files found already present in the bucket */
+    public const STATE_IN_CLOUD = 'inCloud';
+    /** state: number of local copies deleted */
+    public const STATE_LOCAL_DELETED = 'localDeleted';
+    /** state: list of [fileId, path, reason] problems (capped at MAX_STORED_ERRORS) */
+    public const STATE_ERRORS = 'errors';
+    /** state: total number of errors encountered during this run */
+    public const STATE_ERROR_COUNT = 'errorCount';
+    /** state: true once every row in the files table was processed */
+    public const STATE_FINISHED = 'finished';
+
+    /** cap stored error tuples so plugin_settings never grows unbounded */
+    public const MAX_STORED_ERRORS = 100;
+
+    private S3Client $client;
+
+    private string $filesDir;
+
+    /** @var string canonicalized filesDir for path-traversal checks */
+    private string $filesDirReal;
+
+    /** @var bool remove local files after a verified upload */
+    private bool $deleteLocal;
+
+    public function __construct(S3Client $client, string $filesDir, bool $deleteLocal = false)
+    {
+        $this->client = $client;
+        $this->filesDir = rtrim($filesDir, '/\\');
+        $resolved = realpath($this->filesDir);
+        $this->filesDirReal = rtrim(str_replace('\\', '/', $resolved !== false ? $resolved : $this->filesDir), '/');
+        $this->deleteLocal = $deleteLocal;
+    }
+
+    /**
+     * Total rows in the files table and how many are still unprocessed.
+     *
+     * @return array{total:int,remaining:int}
+     */
+    public function getProgress(array $state): array
+    {
+        $total = (int) DB::table('files')->count();
+        $remaining = (int) DB::table('files')
+            ->where('file_id', '>', (int) ($state[self::STATE_LAST_FILE_ID] ?? 0))
+            ->count();
+        return ['total' => $total, 'remaining' => $remaining];
+    }
+
+    /**
+     * Process the next batch of files.
+     *
+     * @param array $state mutable state persisted by the caller between batches
+     * @param int $limit rows per batch
+     *
+     * @return array updated state plus batch summary keys
+     */
+    public function processBatch(array $state, int $limit = 25): array
+    {
+        $state[self::STATE_LAST_FILE_ID] ??= 0;
+        $state[self::STATE_UPLOADED] ??= 0;
+        $state[self::STATE_IN_CLOUD] ??= 0;
+        $state[self::STATE_LOCAL_DELETED] ??= 0;
+        $state[self::STATE_ERRORS] ??= [];
+        $state[self::STATE_ERROR_COUNT] ??= count((array) $state[self::STATE_ERRORS]);
+
+        $rows = DB::table('files')
+            ->where('file_id', '>', (int) $state[self::STATE_LAST_FILE_ID])
+            ->orderBy('file_id')
+            ->limit(max(1, $limit))
+            ->get(['file_id', 'path', 'mimetype']);
+
+        foreach ($rows as $row) {
+            $state[self::STATE_LAST_FILE_ID] = (int) $row->file_id;
+            $path = (string) $row->path;
+            $mimeType = !empty($row->mimetype) ? (string) $row->mimetype : null;
+            if ($path === '') {
+                $this->recordError($state, (int) $row->file_id, '', 'empty path');
+                continue;
+            }
+
+            $localPath = $this->resolveSafeLocalPath($path);
+            if ($localPath === null) {
+                $this->recordError($state, (int) $row->file_id, $path, 'unsafe path rejected');
+                continue;
+            }
+
+            if (is_file($localPath)) {
+                try {
+                    $remote = null;
+                    try {
+                        $remote = $this->client->headObject($path, false);
+                    } catch (S3Exception $e) {
+                        if ($e->getStatus() !== 404) {
+                            throw $e;
+                        }
+                    }
+                    $localSize = (int) filesize($localPath);
+                    if ($remote === null || (int) $remote['size'] !== $localSize) {
+                        $stream = @fopen($localPath, 'rb');
+                        if ($stream === false) {
+                            throw new S3Exception('unable to open local file for reading');
+                        }
+                        try {
+                            $this->client->putObject($path, $stream, $localSize, $mimeType);
+                        } finally {
+                            if (is_resource($stream)) {
+                                fclose($stream);
+                            }
+                        }
+                        // verify size after upload
+                        $head = $this->client->headObject($path, false);
+                        if ((int) $head['size'] !== $localSize) {
+                            throw new S3Exception('size mismatch after upload');
+                        }
+                        $state[self::STATE_UPLOADED]++;
+                    } else {
+                        $state[self::STATE_IN_CLOUD]++;
+                    }
+                    if ($this->deleteLocal) {
+                        $this->deleteLocalFile($localPath);
+                        $state[self::STATE_LOCAL_DELETED]++;
+                    }
+                } catch (S3Exception $e) {
+                    $this->recordError($state, (int) $row->file_id, $path, $e->getMessage());
+                }
+            } else {
+                // No local copy: fine when it already lives in the bucket
+                try {
+                    $this->client->headObject($path, false);
+                    $state[self::STATE_IN_CLOUD]++;
+                } catch (S3Exception $e) {
+                    if ($e->getStatus() === 404) {
+                        $this->recordError($state, (int) $row->file_id, $path, 'missing both locally and in bucket');
+                    } else {
+                        $this->recordError($state, (int) $row->file_id, $path, $e->getMessage());
+                    }
+                }
+            }
+        }
+
+        $progress = $this->getProgress($state);
+        $state['progress'] = $progress;
+        $state[self::STATE_FINISHED] = $progress['remaining'] === 0;
+        $state['batchProcessed'] = count($rows);
+        return $state;
+    }
+
+    /**
+     * Record a migration error while capping the persisted list size.
+     */
+    private function recordError(array &$state, int $fileId, string $path, string $reason): void
+    {
+        $state[self::STATE_ERROR_COUNT] = (int) ($state[self::STATE_ERROR_COUNT] ?? 0) + 1;
+        if (count($state[self::STATE_ERRORS]) < self::MAX_STORED_ERRORS) {
+            $state[self::STATE_ERRORS][] = [$fileId, $path, $reason];
+        }
+    }
+
+    /**
+     * Resolve a relative DB file path inside files_dir, rejecting path
+     * traversal (".."), null bytes, absolute paths, and escaping symlinks.
+     */
+    private function resolveSafeLocalPath(string $path): ?string
+    {
+        if (str_contains($path, "\0") || preg_match('#(^|[/\\\\])\.\.([/\\\\]|$)#', $path)) {
+            return null;
+        }
+        $rel = ltrim(str_replace('\\', '/', $path), '/');
+        if ($rel === '' || preg_match('#^[A-Za-z]:#', $rel)) {
+            return null;
+        }
+        $candidate = $this->filesDirReal . '/' . $rel;
+        if (file_exists($candidate) || is_link($candidate)) {
+            $real = realpath($candidate);
+            if ($real === false) {
+                return null;
+            }
+            $realNorm = str_replace('\\', '/', $real);
+            if (!str_starts_with($realNorm, $this->filesDirReal . '/')) {
+                return null;
+            }
+            return $realNorm;
+        }
+        return $candidate;
+    }
+
+    /**
+     * Remove a verified safe local file and prune now-empty parent directories
+     * up to the files root so the local tree shrinks as data moves to the bucket.
+     */
+    private function deleteLocalFile(string $safeLocalPath): void
+    {
+        $localPath = str_replace('\\', '/', $safeLocalPath);
+        if (!str_starts_with($localPath, $this->filesDirReal . '/')) {
+            return;
+        }
+        if (is_file($localPath)) {
+            @unlink($localPath);
+        }
+        // prune empty parent directories (best effort)
+        $dir = dirname($localPath);
+        while (str_starts_with($dir, $this->filesDirReal . '/') && $dir !== $this->filesDirReal) {
+            if (!@rmdir($dir)) {
+                break; // not empty or not removable
+            }
+            $dir = dirname($dir);
+        }
+    }
+}

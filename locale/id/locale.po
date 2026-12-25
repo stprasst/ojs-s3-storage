@@ -1,0 +1,176 @@
+# s3Storage plugin locale (Bahasa Indonesia)
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "plugins.generic.s3Storage.displayName"
+msgstr "S3 Object Storage"
+
+msgid "plugins.generic.s3Storage.description"
+msgstr "Menyimpan file naskah OJS ke object storage yang kompatibel S3 (AWS S3, Cloudflare R2, Wasabi, DigitalOcean Spaces, Backblaze B2, MinIO) dan menyajikannya langsung dari bucket, sehingga ruang disk hosting tidak lagi bertambah. Tanpa mengubah file core OJS."
+
+msgid "plugins.generic.s3Storage.settings.title"
+msgstr "Konfigurasi bucket"
+
+msgid "plugins.generic.s3Storage.settings.intro"
+msgstr "Pengaturan ini berlaku untuk seluruh instalasi (semua jurnal). Buat bucket terlebih dahulu, lalu buat access key dengan izin baca/tulis untuk bucket tersebut."
+
+msgid "plugins.generic.s3Storage.settings.provider"
+msgstr "Preset penyedia"
+
+msgid "plugins.generic.s3Storage.settings.provider.custom"
+msgstr "Kustom / isi manual"
+
+msgid "plugins.generic.s3Storage.settings.provider.cloudflare_r2"
+msgstr "Cloudflare R2"
+
+msgid "plugins.generic.s3Storage.settings.provider.aws_s3"
+msgstr "Amazon S3"
+
+msgid "plugins.generic.s3Storage.settings.provider.wasabi"
+msgstr "Wasabi"
+
+msgid "plugins.generic.s3Storage.settings.provider.do_spaces"
+msgstr "DigitalOcean Spaces"
+
+msgid "plugins.generic.s3Storage.settings.provider.minio"
+msgstr "MinIO (self-hosted)"
+
+msgid "plugins.generic.s3Storage.settings.endpoint"
+msgstr "Endpoint"
+
+msgid "plugins.generic.s3Storage.settings.endpoint.description"
+msgstr "URL endpoint API S3, mis. https://s3.ap-southeast-1.amazonaws.com (AWS S3) atau https://<ID_AKUN>.r2.cloudflarestorage.com (Cloudflare R2)."
+
+msgid "plugins.generic.s3Storage.settings.bucket"
+msgstr "Bucket"
+
+msgid "plugins.generic.s3Storage.settings.region"
+msgstr "Region"
+
+msgid "plugins.generic.s3Storage.settings.accessKeyId"
+msgstr "Access key ID"
+
+msgid "plugins.generic.s3Storage.settings.secretAccessKey"
+msgstr "Secret access key"
+
+msgid "plugins.generic.s3Storage.settings.secretAccessKey.saved"
+msgstr "Tersimpan — biarkan kosong untuk mempertahankan secret key lama."
+
+msgid "plugins.generic.s3Storage.settings.keyPrefix"
+msgstr "Prefix key (opsional)"
+
+msgid "plugins.generic.s3Storage.settings.pathStyle"
+msgstr "Path-style addressing (centang untuk R2/Wasabi/MinIO; kosongkan untuk AWS S3)"
+
+msgid "plugins.generic.s3Storage.settings.verifySsl"
+msgstr "Verifikasi sertifikat TLS"
+
+msgid "plugins.generic.s3Storage.behavior.title"
+msgstr "Perilaku penyimpanan dan penyajian"
+
+msgid "plugins.generic.s3Storage.behavior.offload"
+msgstr "Simpan file baru ke bucket (aktifkan offload)"
+
+msgid "plugins.generic.s3Storage.behavior.offload.description"
+msgstr "Saat aktif, upload langsung masuk ke bucket dan unduhan disajikan dari bucket; folder files lokal tidak lagi bertambah. Aktifkan setelah file lama selesai dimigrasi di bawah, dan uji koneksi terlebih dahulu."
+
+msgid "plugins.generic.s3Storage.behavior.serveMode"
+msgstr "Mode penyajian"
+
+msgid "plugins.generic.s3Storage.behavior.serveMode.proxy"
+msgstr "Proxy (distream melalui OJS)"
+
+msgid "plugins.generic.s3Storage.behavior.serveMode.presigned"
+msgstr "Redirect URL presigned (bucket privat, hemat bandwidth hosting — disarankan)"
+
+msgid "plugins.generic.s3Storage.behavior.serveMode.redirect"
+msgstr "Redirect URL publik (hanya galley terbit open-access; butuh bucket publik)"
+
+msgid "plugins.generic.s3Storage.behavior.publicBaseUrl"
+msgstr "URL basis publik (untuk mode redirect)"
+
+msgid "plugins.generic.s3Storage.behavior.publicBaseUrl.description"
+msgstr "URL tempat bucket dipublikasikan, mis. https://cdn.example.com atau alamat r2.dev bucket. File artikel yang sudah terbit dialihkan ke sana sehingga unduhan tidak memakai bandwidth hosting. Kosongkan untuk selalu proxy."
+
+msgid "plugins.generic.s3Storage.migrate.title"
+msgstr "Migrasi file yang sudah ada"
+
+msgid "plugins.generic.s3Storage.migrate.intro"
+msgstr "Mengunggah file naskah yang sudah ada di server ke bucket, secara bertahap dan dapat dilanjutkan otomatis. Jalankan sebelum mengaktifkan offload. Jika opsi di atas dicentang, salinan lokal yang sudah terverifikasi akan dihapus untuk mengosongkan disk."
+
+msgid "plugins.generic.s3Storage.migrate.start"
+msgstr "Mulai migrasi"
+
+msgid "plugins.generic.s3Storage.migrate.reset"
+msgstr "Atur ulang progres"
+
+msgid "plugins.generic.s3Storage.migrate.running"
+msgstr "Memigrasi…"
+
+msgid "plugins.generic.s3Storage.migrate.done"
+msgstr "Migrasi selesai."
+
+msgid "plugins.generic.s3Storage.migrate.requestError"
+msgstr "Permintaan gagal (jaringan atau timeout server). Klik Mulai migrasi untuk melanjutkan dari posisi terakhir."
+
+msgid "plugins.generic.s3Storage.migrate.resetDone"
+msgstr "Progres migrasi telah diatur ulang."
+
+msgid "plugins.generic.s3Storage.migrate.uploaded"
+msgstr "Terunggah"
+
+msgid "plugins.generic.s3Storage.migrate.inCloud"
+msgstr "Sudah ada di bucket"
+
+msgid "plugins.generic.s3Storage.migrate.localDeleted"
+msgstr "Salinan lokal dihapus"
+
+msgid "plugins.generic.s3Storage.migrate.errors"
+msgstr "Galat"
+
+msgid "plugins.generic.s3Storage.migrate.deleteLocal"
+msgstr "Hapus file lokal setelah unggah terverifikasi"
+
+msgid "plugins.generic.s3Storage.migrate.batchSize"
+msgstr "File per batch"
+
+msgid "plugins.generic.s3Storage.test.button"
+msgstr "Uji koneksi"
+
+msgid "plugins.generic.s3Storage.test.running"
+msgstr "Menguji koneksi…"
+
+msgid "plugins.generic.s3Storage.test.ok"
+msgstr "Koneksi berhasil: bucket dapat diakses dan kredensial valid."
+
+msgid "plugins.generic.s3Storage.test.fail"
+msgstr "Koneksi gagal."
+
+msgid "plugins.generic.s3Storage.error.adminOnly"
+msgstr "Hanya administrator situs yang dapat mengelola plugin ini."
+
+msgid "plugins.generic.s3Storage.error.csrf"
+msgstr "Token permintaan tidak valid. Muat ulang halaman lalu coba lagi."
+
+msgid "plugins.generic.s3Storage.error.storageNotConfigured"
+msgstr "Bucket penyimpanan belum dikonfigurasi. Simpan pengaturan bucket terlebih dahulu."
+
+msgid "plugins.generic.s3Storage.error.invalidEndpoint"
+msgstr "Endpoint harus berupa URL http(s)://host[:port] yang valid tanpa path atau query string."
+
+msgid "plugins.generic.s3Storage.error.invalidBucket"
+msgstr "Nama bucket wajib diisi dan tidak boleh mengandung spasi atau garis miring."
+
+msgid "plugins.generic.s3Storage.error.invalidRegion"
+msgstr "Region hanya boleh berisi huruf, angka, dan tanda hubung (mis. auto, ap-southeast-1)."
+
+msgid "plugins.generic.s3Storage.error.invalidServeMode"
+msgstr "Mode penyajian yang dipilih tidak valid."
+
+msgid "plugins.generic.s3Storage.error.invalidPublicBaseUrl"
+msgstr "URL basis publik harus berupa URL http:// atau https:// yang valid."

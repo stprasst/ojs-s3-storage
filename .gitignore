@@ -1,0 +1,19 @@
+# OS & editor files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Build / release archives
+*.tar.gz
+*.tgz
+*.zip
+
+# Local env / logs / temporary test files
+.env
+*.log
+*.bak

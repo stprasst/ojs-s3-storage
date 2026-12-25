@@ -1,0 +1,621 @@
+<?php
+
+/**
+ * @file plugins/generic/s3Storage/S3StoragePlugin.php
+ *
+ * Copyright (c) 2026 Stefanus Eko Prasetyo
+ * Distributed under the GNU GPL v3. For full terms see the file LICENSE.
+ *
+ * @class S3StoragePlugin
+ *
+ * @ingroup plugins_generic_s3Storage
+ *
+ * @brief Stores OJS submission files in S3-compatible object storage
+ *  (Cloudflare R2, AWS S3, Wasabi, DigitalOcean Spaces, MinIO, ...) and
+ *  serves them from the bucket, freeing the web host's disk.
+ *
+ *  Relies on the official File::adapter hook to replace OJS's local
+ *  Flysystem adapter and on the File::download hook to serve requests.
+ *  No core files are modified.
+ */
+
+namespace APP\plugins\generic\s3Storage;
+
+use APP\core\Application;
+use APP\journal\Journal;
+use APP\notification\NotificationManager;
+use APP\plugins\generic\s3Storage\classes\form\SettingsForm;
+use APP\plugins\generic\s3Storage\classes\Migrator;
+use APP\plugins\generic\s3Storage\classes\S3Adapter;
+use APP\plugins\generic\s3Storage\classes\S3Client;
+use APP\plugins\generic\s3Storage\classes\S3Exception;
+use APP\template\TemplateManager;
+use Illuminate\Support\Facades\DB;
+use PKP\config\Config;
+use PKP\core\JSONMessage;
+use PKP\linkAction\LinkAction;
+use PKP\linkAction\request\AjaxModal;
+use PKP\notification\PKPNotification;
+use PKP\plugins\GenericPlugin;
+use PKP\plugins\Hook;
+use PKP\security\Role;
+use PKP\submission\PKPSubmission;
+use PKP\submissionFile\SubmissionFile;
+
+class S3StoragePlugin extends GenericPlugin
+{
+    /** Site-level (context 0) storage configuration */
+    public const SITE_CONTEXT = 0;
+
+    /** Lifetime (seconds) of presigned redirect URLs */
+    public const PRESIGNED_URL_TTL = 120;
+
+    /** Prefix marking AES-256-GCM encrypted secrets in plugin_settings */
+    private const SECRET_PREFIX = 'enc:v1:';
+
+    /** @var ?S3Client cached client for the current request */
+    private ?S3Client $client = null;
+
+    /** @var ?array cached site-level settings */
+    private ?array $settingsCache = null;
+
+    /**
+     * @copydoc LazyLoadPlugin::register()
+     */
+    public function register($category, $path, $mainContextId = null)
+    {
+        $success = parent::register($category, $path, $mainContextId);
+        if (!$success || Application::isUnderMaintenance()) {
+            return $success;
+        }
+        if (!$this->getEnabled($mainContextId) && !$this->getEnabled(self::SITE_CONTEXT)) {
+            return $success;
+        }
+        if ($this->getSetting(self::SITE_CONTEXT, 'offloadEnabled')) {
+            Hook::add('File::adapter', [$this, 'callbackFileAdapter']);
+            Hook::add('File::download', [$this, 'callbackFileDownload']);
+            // Full-text extraction of submission files reads the local
+            // path directly; with offload there is no local copy, so skip
+            // file-content indexing (metadata search keeps working).
+            Hook::add('ArticleSearchIndex::submissionFileChanged', [$this, 'callbackSkipSearchIndexing']);
+        }
+        return $success;
+    }
+
+    /**
+     * @copydoc Plugin::isSitePlugin()
+     *
+     * The files directory and the bucket are per-installation, so the
+     * plugin is configured and enabled once at the site level.
+     */
+    public function isSitePlugin(): bool
+    {
+        return true;
+    }
+
+    /**
+     * @copydoc Plugin::getDisplayName()
+     */
+    public function getDisplayName(): string
+    {
+        return __('plugins.generic.s3Storage.displayName');
+    }
+
+    /**
+     * @copydoc Plugin::getDescription()
+     */
+    public function getDescription(): string
+    {
+        return __('plugins.generic.s3Storage.description');
+    }
+
+    /**
+     * @copydoc Plugin::getActions()
+     */
+    public function getActions($request, $actionArgs)
+    {
+        $actions = parent::getActions($request, $actionArgs);
+        $user = $request->getUser();
+        if (!$this->getEnabled() || !$user || !$user->hasRole([Role::ROLE_ID_SITE_ADMIN], Application::SITE_CONTEXT_ID)) {
+            return $actions;
+        }
+        $router = $request->getRouter();
+        array_unshift($actions, new LinkAction(
+            'settings',
+            new AjaxModal(
+                $router->url($request, null, null, 'manage', null, [
+                    'verb' => 'settings',
+                    'plugin' => $this->getName(),
+                    'category' => 'generic',
+                ]),
+                $this->getDisplayName()
+            ),
+            __('manager.plugins.settings'),
+            null
+        ));
+        return $actions;
+    }
+
+    /**
+     * @copydoc Plugin::manage()
+     */
+    public function manage($args, $request)
+    {
+        $user = $request->getUser();
+        if (!$user || !$user->hasRole([Role::ROLE_ID_SITE_ADMIN], Application::SITE_CONTEXT_ID)) {
+            return new JSONMessage(false, __('plugins.generic.s3Storage.error.adminOnly'));
+        }
+
+        switch ($request->getUserVar('verb')) {
+            case 'settings':
+                $templateMgr = TemplateManager::getManager($request);
+                $templateMgr->registerPlugin('function', 'plugin_url', [$this, 'smartyPluginUrl']);
+                $form = new SettingsForm($this);
+                if ($request->getUserVar('save')) {
+                    $form->readInputData();
+                    if ($form->validate()) {
+                        $form->execute();
+                        $notificationMgr = new NotificationManager();
+                        $notificationMgr->createTrivialNotification(
+                            $user->getId(),
+                            PKPNotification::NOTIFICATION_TYPE_SUCCESS,
+                            ['contents' => __('common.changesSaved')]
+                        );
+                        return new JSONMessage(true);
+                    }
+                } else {
+                    $form->initData();
+                }
+                return new JSONMessage(true, $form->fetch($request));
+
+            case 'test':
+                if (!$this->checkManageCsrf($request)) {
+                    return new JSONMessage(false, __('plugins.generic.s3Storage.error.csrf'));
+                }
+                try {
+                    $secret = trim((string) $request->getUserVar('s3_secretAccessKey'));
+                    if ($secret === '') {
+                        $secret = (string) ($this->loadSettings()['secretAccessKey'] ?? '');
+                    }
+                    $client = new S3Client([
+                        'endpoint' => (string) $request->getUserVar('s3_endpoint'),
+                        'region' => (string) $request->getUserVar('s3_region'),
+                        'bucket' => (string) $request->getUserVar('s3_bucket'),
+                        'accessKeyId' => (string) $request->getUserVar('s3_accessKeyId'),
+                        'secretAccessKey' => $secret,
+                        'usePathStyle' => (bool) $request->getUserVar('s3_usePathStyle'),
+                        'keyPrefix' => (string) $request->getUserVar('s3_keyPrefix'),
+                        'verifySsl' => (bool) $request->getUserVar('s3_verifySsl'),
+                    ]);
+                    $client->testConnection();
+                    return new JSONMessage(true, [
+                        'ok' => true,
+                        'message' => __('plugins.generic.s3Storage.test.ok'),
+                    ]);
+                } catch (S3Exception $e) {
+                    return new JSONMessage(true, [
+                        'ok' => false,
+                        'message' => __('plugins.generic.s3Storage.test.fail') . ' ' . $e->getMessage(),
+                    ]);
+                }
+
+            case 'migrateBatch':
+                if (!$this->checkManageCsrf($request)) {
+                    return new JSONMessage(false, __('plugins.generic.s3Storage.error.csrf'));
+                }
+                if ($state = $this->runMigrationBatch()) {
+                    return new JSONMessage(true, $state);
+                }
+                return new JSONMessage(false, __('plugins.generic.s3Storage.error.storageNotConfigured'));
+
+            case 'migrateReset':
+                if (!$this->checkManageCsrf($request)) {
+                    return new JSONMessage(false, __('plugins.generic.s3Storage.error.csrf'));
+                }
+                $this->updateSetting(self::SITE_CONTEXT, 'migrationState', null, 'object');
+                return new JSONMessage(true, ['reset' => true]);
+
+            case 'migrateStats':
+                if (!$this->checkManageCsrf($request)) {
+                    return new JSONMessage(false, __('plugins.generic.s3Storage.error.csrf'));
+                }
+                $state = $this->getSetting(self::SITE_CONTEXT, 'migrationState') ?: [];
+                $total = (int) DB::table('files')->count();
+                $remaining = (int) DB::table('files')
+                    ->where('file_id', '>', (int) ($state[Migrator::STATE_LAST_FILE_ID] ?? 0))
+                    ->count();
+                return new JSONMessage(true, [
+                    'total' => $total,
+                    'remaining' => $remaining,
+                    'state' => $state,
+                ]);
+        }
+        return parent::manage($args, $request);
+    }
+
+    //
+    // Hooks
+    //
+
+    /**
+     * File::adapter — replace OJS's local Flysystem adapter with the
+     * bucket so every file handled by PKPFileService is stored remotely.
+     */
+    public function callbackFileAdapter($hookName, $args)
+    {
+        $adapter =& $args[0];
+        $client = $this->getClient();
+        if ($client === null) {
+            // incomplete configuration: keep local storage as a safe fallback
+            return Hook::CONTINUE;
+        }
+        $adapter = new S3Adapter($client);
+        return Hook::ABORT;
+    }
+
+    /**
+     * File::download — serve the object from the bucket after OJS's own
+     * access checks have already run:
+     *  - presigned: HTTP 302 to a short-lived signed URL on a private bucket
+     *  - redirect:  HTTP 302 to publicBaseUrl for published open-access galleys
+     *  - proxy:     stream the object through PHP
+     */
+    public function callbackFileDownload($hookName, $args)
+    {
+        $file = $args[0];
+        $filename = &$args[1];
+        $inline = (bool) $args[2];
+        $client = $this->getClient();
+        if ($client === null) {
+            return Hook::CONTINUE;
+        }
+        $path = (string) $file->path;
+        try {
+            // Reuses the per-request HEAD cache populated by PKPFileService::download()
+            $head = $client->headObject($path);
+        } catch (S3Exception $e) {
+            error_log('s3Storage: object miss for "' . $path . '" (' . $e->getMessage() . ')');
+            return Hook::CONTINUE; // let OJS produce its 404
+        }
+
+        $settings = $this->loadSettings();
+        $serveMode = (string) ($settings['serveMode'] ?: 'proxy');
+        $mimeType = preg_replace('/[\r\n\x00-\x1f]/', '', (string) ($file->mimetype ?: 'application/octet-stream'))
+            ?: 'application/octet-stream';
+        $disposition = $this->buildContentDisposition((string) $filename, $inline);
+
+        if ($serveMode === 'presigned') {
+            $url = $client->presignedGetUrl($path, self::PRESIGNED_URL_TTL, [
+                'response-content-disposition' => $disposition,
+                'response-content-type' => $mimeType,
+            ]);
+            header('Cache-Control: private, no-store');
+            header('Location: ' . $url, true, 302);
+            exit;
+        }
+
+        if ($serveMode === 'redirect'
+            && !empty($settings['publicBaseUrl'])
+            && $this->isValidHttpUrl((string) $settings['publicBaseUrl'])
+            && $this->isPublishedGalleyFile((int) $file->id)) {
+            $baseUrl = preg_replace('/[\r\n\x00-\x1f]/', '', rtrim((string) $settings['publicBaseUrl'], '/'));
+            $url = $baseUrl . '/' . $this->encodeKeyPath($client->getObjectKey($path));
+            header('Location: ' . $url, true, 302);
+            exit;
+        }
+
+        // Release PHP session lock and execution time limit so large proxy
+        // downloads do not block concurrent user tabs or time out mid-stream.
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            session_write_close();
+        }
+        @set_time_limit(0);
+
+        // Discard any active PHP output buffers so large files stream
+        // directly to the client without buffering in memory.
+        while (ob_get_level() > 0) {
+            ob_end_clean();
+        }
+
+        // Stream the object through PHP (mirrors PKPFileService::download)
+        header('Content-Type: ' . $mimeType);
+        header('X-Content-Type-Options: nosniff');
+        header('Content-Length: ' . $head['size']);
+        header('Accept-Ranges: none');
+        header('Content-Disposition: ' . $disposition);
+        header('Cache-Control: private');
+        header('Pragma: public');
+        $client->passthroughObject($path);
+        exit;
+    }
+
+    /**
+     * ArticleSearchIndex::submissionFileChanged — with offload active there
+     * is no local file for the text extractor to parse.
+     */
+    public function callbackSkipSearchIndexing($hookName, $args)
+    {
+        return Hook::ABORT;
+    }
+
+    //
+    // Public helpers (also used by the settings form)
+    //
+
+    /**
+     * Read all site-level settings in one go.
+     */
+    public function loadSettings(): array
+    {
+        if ($this->settingsCache === null) {
+            $names = [
+                'endpoint', 'region', 'bucket', 'accessKeyId', 'secretAccessKey',
+                'usePathStyle', 'keyPrefix', 'offloadEnabled', 'serveMode',
+                'publicBaseUrl', 'deleteLocalAfterUpload', 'migrateBatchSize',
+                'verifySsl',
+            ];
+            $this->settingsCache = [];
+            foreach ($names as $name) {
+                $val = $this->getSetting(self::SITE_CONTEXT, $name);
+                if ($name === 'secretAccessKey' && is_string($val) && $val !== '') {
+                    $val = $this->decryptSecret($val);
+                }
+                $this->settingsCache[$name] = $val;
+            }
+        }
+        return $this->settingsCache;
+    }
+
+    /**
+     * Invalidate cached settings and S3 client after configuration changes.
+     */
+    public function clearSettingsCache(): void
+    {
+        $this->settingsCache = null;
+        $this->client = null;
+    }
+
+    /**
+     * Encrypt a secret for storage in plugin_settings using AES-256-GCM
+     * keyed from OJS's config.inc.php security salt. Falls back gracefully
+     * to plaintext only if ext-openssl or a non-default salt is unavailable.
+     */
+    public function encryptSecret(string $plaintext): string
+    {
+        if ($plaintext === '' || str_starts_with($plaintext, self::SECRET_PREFIX)) {
+            return $plaintext;
+        }
+        $key = $this->deriveEncryptionKey();
+        if ($key === null) {
+            return $plaintext;
+        }
+        $iv = random_bytes(12);
+        $tag = '';
+        $ciphertext = openssl_encrypt(
+            $plaintext,
+            'aes-256-gcm',
+            $key,
+            OPENSSL_RAW_DATA,
+            $iv,
+            $tag,
+            's3Storage:v1'
+        );
+        if ($ciphertext === false || strlen($tag) !== 16) {
+            return $plaintext;
+        }
+        return self::SECRET_PREFIX . base64_encode($iv . $tag . $ciphertext);
+    }
+
+    /**
+     * Decrypt a secret stored in plugin_settings. Transparently returns
+     * legacy plaintext values that do not carry the encrypted prefix.
+     */
+    public function decryptSecret(string $stored): string
+    {
+        if ($stored === '' || !str_starts_with($stored, self::SECRET_PREFIX)) {
+            return $stored;
+        }
+        $key = $this->deriveEncryptionKey();
+        if ($key === null) {
+            error_log('s3Storage: unable to decrypt secretAccessKey (OpenSSL or security salt unavailable).');
+            return '';
+        }
+        $raw = base64_decode(substr($stored, strlen(self::SECRET_PREFIX)), true);
+        if ($raw === false || strlen($raw) < 28) {
+            error_log('s3Storage: corrupted encrypted secretAccessKey payload.');
+            return '';
+        }
+        $iv = substr($raw, 0, 12);
+        $tag = substr($raw, 12, 16);
+        $ciphertext = substr($raw, 28);
+        $plaintext = openssl_decrypt(
+            $ciphertext,
+            'aes-256-gcm',
+            $key,
+            OPENSSL_RAW_DATA,
+            $iv,
+            $tag,
+            's3Storage:v1'
+        );
+        if ($plaintext === false) {
+            error_log('s3Storage: failed to authenticate/decrypt secretAccessKey (did config.inc.php security salt change?).');
+            return '';
+        }
+        return $plaintext;
+    }
+
+    /**
+     * Build the S3 client from the stored settings.
+     */
+    public function getClient(): ?S3Client
+    {
+        if ($this->client !== null) {
+            return $this->client;
+        }
+        $s = $this->loadSettings();
+        if (empty($s['endpoint']) || empty($s['bucket']) || empty($s['accessKeyId']) || empty($s['secretAccessKey'])) {
+            return null;
+        }
+        $this->client = new S3Client([
+            'endpoint' => (string) $s['endpoint'],
+            'region' => (string) ($s['region'] ?: 'auto'),
+            'bucket' => (string) $s['bucket'],
+            'accessKeyId' => (string) $s['accessKeyId'],
+            'secretAccessKey' => (string) $s['secretAccessKey'],
+            'usePathStyle' => (bool) ($s['usePathStyle'] ?? true),
+            'keyPrefix' => (string) ($s['keyPrefix'] ?? ''),
+            'verifySsl' => (bool) ($s['verifySsl'] ?? true),
+        ]);
+        return $this->client;
+    }
+
+    /**
+     * Process one migration batch of local files into the bucket.
+     *
+     * @return ?array updated state incl. progress, null when storage is not configured
+     */
+    public function runMigrationBatch(): ?array
+    {
+        $client = $this->getClient();
+        if ($client === null) {
+            return null;
+        }
+        $state = $this->getSetting(self::SITE_CONTEXT, 'migrationState') ?: [];
+        $settings = $this->loadSettings();
+        $migrator = new Migrator(
+            $client,
+            (string) Config::getVar('files', 'files_dir'),
+            (bool) ($settings['deleteLocalAfterUpload'] ?? false)
+        );
+        $batch = max(1, min(SettingsForm::MAX_BATCH_SIZE, (int) ($settings['migrateBatchSize'] ?? 25)));
+        $state = $migrator->processBatch($state, $batch);
+        // drop one-off batch bookkeeping before persisting state
+        unset($state['batchProcessed']);
+        $this->updateSetting(self::SITE_CONTEXT, 'migrationState', $state, 'object');
+        return $state;
+    }
+
+    //
+    // Internals
+    //
+
+    /**
+     * A file is safe to redirect to a public bucket URL only when it is a
+     * galley proof (or a galley's dependent asset) belonging to a published
+     * publication of an open-access journal. Review, revision, copyedit and
+     * subscription-gated files stay behind OJS access checks.
+     */
+    private function isPublishedGalleyFile(int $fileId): bool
+    {
+        $published = PKPSubmission::STATUS_PUBLISHED;
+        $openMode = (string) Journal::PUBLISHING_MODE_OPEN;
+
+        $isDirectGalley = DB::table('submission_files as sf')
+            ->join('publication_galleys as pg', 'pg.submission_file_id', '=', 'sf.submission_file_id')
+            ->join('publications as p', 'p.publication_id', '=', 'pg.publication_id')
+            ->join('submissions as s', 's.submission_id', '=', 'p.submission_id')
+            ->leftJoin('journal_settings as js', function ($join) {
+                $join->on('js.journal_id', '=', 's.context_id')
+                    ->where('js.setting_name', '=', 'publishingMode');
+            })
+            ->where('sf.file_id', $fileId)
+            ->where('sf.file_stage', SubmissionFile::SUBMISSION_FILE_PROOF)
+            ->where('p.status', $published)
+            ->where('s.status', $published)
+            ->where(function ($q) use ($openMode) {
+                $q->whereNull('js.setting_value')
+                    ->orWhere('js.setting_value', '=', $openMode);
+            })
+            ->exists();
+
+        if ($isDirectGalley) {
+            return true;
+        }
+
+        return (bool) DB::table('submission_files as dep')
+            ->join('publication_galleys as pg', 'pg.submission_file_id', '=', 'dep.assoc_id')
+            ->join('publications as p', 'p.publication_id', '=', 'pg.publication_id')
+            ->join('submissions as s', 's.submission_id', '=', 'p.submission_id')
+            ->leftJoin('journal_settings as js', function ($join) {
+                $join->on('js.journal_id', '=', 's.context_id')
+                    ->where('js.setting_name', '=', 'publishingMode');
+            })
+            ->where('dep.file_id', $fileId)
+            ->where('dep.file_stage', SubmissionFile::SUBMISSION_FILE_DEPENDENT)
+            ->where('dep.assoc_type', Application::ASSOC_TYPE_SUBMISSION_FILE)
+            ->where('p.status', $published)
+            ->where('s.status', $published)
+            ->where(function ($q) use ($openMode) {
+                $q->whereNull('js.setting_value')
+                    ->orWhere('js.setting_value', '=', $openMode);
+            })
+            ->exists();
+    }
+
+    /**
+     * Format a safe RFC 5987 Content-Disposition header value.
+     */
+    private function buildContentDisposition(string $filename, bool $inline): string
+    {
+        $disposition = $inline ? 'inline' : 'attachment';
+        $safeAscii = preg_replace('/[^A-Za-z0-9._-]/', '_', $filename) ?: 'file';
+        $encodedUtf8 = rawurlencode($filename);
+        return "{$disposition}; filename=\"{$safeAscii}\"; filename*=UTF-8''{$encodedUtf8}";
+    }
+
+    /**
+     * URI-encode an object key for a public URL, preserving slashes.
+     */
+    private function encodeKeyPath(string $path): string
+    {
+        return implode('/', array_map('rawurlencode', explode('/', $path)));
+    }
+
+    /**
+     * Validate the CSRF token and enforce POST for AJAX manage verbs.
+     */
+    private function checkManageCsrf($request): bool
+    {
+        if (!$request->isPost()) {
+            return false;
+        }
+        $token = (string) $request->getUserVar('csrfToken');
+        $expected = (string) $request->getSession()->getCSRFToken();
+        return $token !== '' && $expected !== '' && hash_equals($expected, $token);
+    }
+
+    /**
+     * Validate that a URL uses http(s), has a host, and contains no control chars.
+     */
+    private function isValidHttpUrl(string $url): bool
+    {
+        if ($url === '' || preg_match('/[\s\x00-\x1f]/', $url)) {
+            return false;
+        }
+        $parts = parse_url($url);
+        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+        return in_array($scheme, ['http', 'https'], true) && !empty($parts['host']);
+    }
+
+    /**
+     * Derive a 32-byte encryption key from OJS's config.inc.php security salt.
+     */
+    private function deriveEncryptionKey(): ?string
+    {
+        if (!function_exists('openssl_encrypt') || !in_array('aes-256-gcm', openssl_get_cipher_methods(), true)) {
+            return null;
+        }
+        $salt = (string) Config::getVar('security', 'salt', '');
+        if ($salt === '' || $salt === 'YouMustSetASecretKeyHere!!') {
+            $salt = (string) Config::getVar('security', 'api_key_secret', '');
+            if ($salt === '') {
+                return null;
+            }
+        }
+        return hash_hmac('sha256', 's3Storage:secretAccessKey:v1', $salt, true);
+    }
+}
+
+if (!PKP_STRICT_MODE) {
+    class_alias('\APP\plugins\generic\s3Storage\S3StoragePlugin', '\S3StoragePlugin');
+}
