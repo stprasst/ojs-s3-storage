@@ -16,6 +16,7 @@
 namespace APP\plugins\generic\s3Storage\classes\form;
 
 use APP\plugins\generic\s3Storage\classes\Migrator;
+use APP\plugins\generic\s3Storage\classes\S3Client;
 use APP\plugins\generic\s3Storage\S3StoragePlugin;
 use Illuminate\Support\Facades\DB;
 use PKP\form\Form;
@@ -73,8 +74,10 @@ class SettingsForm extends Form
                 }
                 $parts = parse_url($v);
                 $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+                $host = (string) ($parts['host'] ?? '');
                 return in_array($scheme, ['http', 'https'], true)
-                    && !empty($parts['host'])
+                    && $host !== ''
+                    && !S3Client::isBlockedMetadataHost($host)
                     && !isset($parts['user'], $parts['pass'])
                     && !isset($parts['user'])
                     && !isset($parts['query'])

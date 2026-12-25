@@ -54,6 +54,9 @@ class S3StoragePlugin extends GenericPlugin
     /** Lifetime (seconds) of presigned redirect URLs */
     public const PRESIGNED_URL_TTL = 120;
 
+    /** Maximum file size (bytes) downloaded into temp for optional full-text indexing (50 MiB) */
+    public const MAX_FULLTEXT_INDEX_BYTES = 50 * 1024 * 1024;
+
     /** Prefix marking AES-256-GCM encrypted secrets in plugin_settings */
     private const SECRET_PREFIX = 'enc:v1:';
 
@@ -318,7 +321,7 @@ class S3StoragePlugin extends GenericPlugin
         }
 
         $totalSize = (int) $head['size'];
-        $etag = trim((string) ($head['etag'] ?? ''), '"');
+        $etag = preg_replace('/["\r\n\x00-\x1f]/', '', trim((string) ($head['etag'] ?? ''), '"')) ?: '';
         $lastModified = preg_replace('/[\r\n\x00-\x1f]/', '', (string) ($head['lastModified'] ?? ''));
 
         // Handle conditional GET (If-None-Match -> 304 Not Modified) to avoid
@@ -434,8 +437,14 @@ class S3StoragePlugin extends GenericPlugin
         }
         $rootNorm = rtrim(str_replace('\\', '/', $filesDirReal), '/');
 
+        $submissionId = (int) ($props['submissionId'] ?? 0);
+        if ($submissionId <= 0) {
+            return Hook::CONTINUE;
+        }
+
         $rows = DB::table('submission_files as sf')
             ->join('files as f', 'f.file_id', '=', 'sf.file_id')
+            ->where('sf.submission_id', $submissionId)
             ->whereIn('sf.submission_file_id', $submissionFileIds)
             ->get(['sf.submission_file_id', 'f.path']);
 
@@ -528,6 +537,16 @@ class S3StoragePlugin extends GenericPlugin
 
         $client = $this->getClient();
         if ($client === null) {
+            return Hook::ABORT;
+        }
+
+        // Guard against /tmp disk exhaustion and PHP stalls on huge files.
+        try {
+            $head = $client->headObject($path);
+            if ((int) $head['size'] > self::MAX_FULLTEXT_INDEX_BYTES) {
+                return Hook::ABORT;
+            }
+        } catch (S3Exception $e) {
             return Hook::ABORT;
         }
 

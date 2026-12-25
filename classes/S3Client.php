@@ -102,6 +102,7 @@ class S3Client
         $host = (string) ($parts['host'] ?? '');
         if (!in_array($scheme, ['http', 'https'], true)
             || $host === ''
+            || self::isBlockedMetadataHost($host)
             || isset($parts['user'], $parts['pass'])
             || isset($parts['user'])
             || isset($parts['query'])
@@ -138,6 +139,38 @@ class S3Client
             @curl_close($this->curlHandle);
             $this->curlHandle = null;
         }
+    }
+
+    /**
+     * Block cloud instance metadata endpoints (AWS/GCP/Azure/Alibaba IMDS)
+     * to prevent SSRF credential theft while still permitting localhost/LAN
+     * endpoints for self-hosted MinIO.
+     */
+    public static function isBlockedMetadataHost(string $host): bool
+    {
+        $h = strtolower(trim($host, "[] \t\n\r."));
+        if ($h === '') {
+            return true;
+        }
+        $blockedHosts = [
+            '169.254.169.254',
+            '169.254.170.2',
+            '100.100.100.200',
+            'fd00:ec2::254',
+            'metadata.google.internal',
+            'metadata.goog',
+            'metadata',
+        ];
+        if (in_array($h, $blockedHosts, true)) {
+            return true;
+        }
+        // Reject link-local IPv4 (169.254.0.0/16) and IPv4-mapped IPv6 equivalents
+        $v4 = str_starts_with($h, '::ffff:') ? substr($h, 7) : $h;
+        if (filter_var($v4, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false
+            && str_starts_with($v4, '169.254.')) {
+            return true;
+        }
+        return false;
     }
 
     /**
@@ -823,7 +856,8 @@ class S3Client
 
             $xml = '<CompleteMultipartUpload>';
             foreach ($parts as $part) {
-                $xml .= '<Part><PartNumber>' . $part['PartNumber'] . '</PartNumber><ETag>' . $part['ETag'] . '</ETag></Part>';
+                $safeEtag = htmlspecialchars((string) $part['ETag'], ENT_XML1 | ENT_QUOTES, 'UTF-8');
+                $xml .= '<Part><PartNumber>' . (int) $part['PartNumber'] . '</PartNumber><ETag>' . $safeEtag . '</ETag></Part>';
             }
             $xml .= '</CompleteMultipartUpload>';
 

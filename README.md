@@ -84,7 +84,7 @@ The following small directories remain local because OJS core reads them directl
 
 ### Option 1: Install via OJS Plugin Upload (Recommended)
 
-1. Download the `s3Storage-v1.2.0.tar.gz` release archive from the **Releases** page.
+1. Download the `s3Storage-v1.2.1.tar.gz` release archive from the **Releases** page.
 2. Log in to OJS as a **Site Administrator**.
 3. Go to **Administration → Site Settings → Plugins → Installed Plugins → Upload A New Plugin**.
 4. Upload the `.tar.gz` archive and confirm installation.
@@ -399,10 +399,10 @@ OJS's **Upload A New Plugin** installer requires a `.tar.gz` archive whose top-l
 To build an OJS-ready release archive:
 
 ```bash
-git archive --format=tar.gz --prefix=s3Storage/ -o s3Storage-v1.2.0.tar.gz HEAD
+git archive --format=tar.gz --prefix=s3Storage/ -o s3Storage-v1.2.1.tar.gz HEAD
 ```
 
-Attach `s3Storage-v1.2.0.tar.gz` as a release asset on GitHub Releases.
+Attach `s3Storage-v1.2.1.tar.gz` as a release asset on GitHub Releases.
 
 ---
 
