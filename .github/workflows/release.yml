@@ -3,7 +3,7 @@ name: Release OJS Package
 on:
   push:
     tags:
-      - 'v*'
+      - 'v*-ojs35'
 
 permissions:
   contents: write
@@ -56,6 +56,6 @@ jobs:
             gh release upload "${TAG}" "${ARCHIVE}" "${ARCHIVE}.sha256" --clobber
           else
             gh release create "${TAG}" "${ARCHIVE}" "${ARCHIVE}.sha256" \
-              --title "s3Storage ${TAG} (OJS 3.4)" \
+              --title "s3Storage ${TAG} (OJS 3.5)" \
               --generate-notes
           fi

@@ -31,6 +31,7 @@ use APP\plugins\generic\s3Storage\classes\S3Adapter;
 use APP\plugins\generic\s3Storage\classes\S3Client;
 use APP\plugins\generic\s3Storage\classes\S3Exception;
 use APP\plugins\generic\s3Storage\classes\StorageAuditor;
+use APP\plugins\generic\s3Storage\classes\tasks\MirrorRetryTask;
 use APP\template\TemplateManager;
 use Illuminate\Support\Facades\DB;
 use League\Flysystem\FilesystemAdapter;
@@ -40,16 +41,18 @@ use PKP\db\DAORegistry;
 use PKP\linkAction\LinkAction;
 use PKP\linkAction\request\AjaxModal;
 use PKP\mail\Mailable;
-use PKP\notification\PKPNotification;
+use PKP\notification\Notification;
 use PKP\plugins\GenericPlugin;
 use PKP\plugins\Hook;
+use PKP\plugins\interfaces\HasTaskScheduler;
+use PKP\scheduledTask\PKPScheduler;
 use PKP\search\SearchFileParser;
 use PKP\search\SubmissionSearchIndex;
 use PKP\security\Role;
 use PKP\submission\PKPSubmission;
 use PKP\submissionFile\SubmissionFile;
 
-class S3StoragePlugin extends GenericPlugin
+class S3StoragePlugin extends GenericPlugin implements HasTaskScheduler
 {
     /** Site-level (context 0) storage configuration */
     public const SITE_CONTEXT = 0;
@@ -101,8 +104,6 @@ class S3StoragePlugin extends GenericPlugin
         if (!$this->getEnabled($mainContextId) && !$this->getEnabled(self::SITE_CONTEXT)) {
             return $success;
         }
-        // Register hourly scheduled task with AcronPlugin to auto-retry failed Active Backup items.
-        Hook::add('AcronPlugin::parseCronTab', [$this, 'callbackParseCronTab']);
         $mode = $this->getStorageMode();
         if ($mode === self::MODE_OFFLOAD) {
             Hook::add('File::adapter', [$this, 'callbackFileAdapter']);
@@ -212,7 +213,7 @@ class S3StoragePlugin extends GenericPlugin
                         $notificationMgr = new NotificationManager();
                         $notificationMgr->createTrivialNotification(
                             $user->getId(),
-                            PKPNotification::NOTIFICATION_TYPE_SUCCESS,
+                            Notification::NOTIFICATION_TYPE_SUCCESS,
                             ['contents' => __('common.changesSaved')]
                         );
                         return new JSONMessage(true);
@@ -473,15 +474,18 @@ class S3StoragePlugin extends GenericPlugin
     //
 
     /**
-     * AcronPlugin::parseCronTab — register scheduledTasks.xml so OJS's built-in
-     * AcronPlugin automatically retries failed Active Backup items once per hour
-     * without requiring server crontab access.
+     * @copydoc HasTaskScheduler::registerSchedules()
+     *
+     * Register the hourly MirrorRetryTask into OJS 3.5's built-in Laravel
+     * task scheduler (replaces AcronPlugin::parseCronTab from OJS 3.3/3.4).
      */
-    public function callbackParseCronTab($hookName, $args)
+    public function registerSchedules(PKPScheduler $scheduler): void
     {
-        $taskFilesPath =& $args[0];
-        $taskFilesPath[] = $this->getPluginPath() . '/scheduledTasks.xml';
-        return Hook::CONTINUE;
+        $scheduler
+            ->addSchedule(new MirrorRetryTask())
+            ->hourly()
+            ->name(MirrorRetryTask::class)
+            ->withoutOverlapping();
     }
 
     /**

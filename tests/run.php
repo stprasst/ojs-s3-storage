@@ -307,8 +307,11 @@ test('StorageAuditor::formatBytes() and CLI tools exist', function () use ($root
     expect(is_file($root . '/classes/MirrorAdapter.php'), 'classes/MirrorAdapter.php exists');
     expect(is_file($root . '/classes/tasks/MirrorRetryTask.php'), 'classes/tasks/MirrorRetryTask.php exists');
     expect(is_file($root . '/CHANGELOG.md'), 'CHANGELOG.md exists');
-    $schedXml = simplexml_load_file($root . '/scheduledTasks.xml');
-    expect($schedXml !== false && (string) $schedXml->task['class'] === 'APP\\plugins\\generic\\s3Storage\\classes\\tasks\\MirrorRetryTask', 'scheduledTasks.xml valid');
+    expect(!is_file($root . '/scheduledTasks.xml'), 'scheduledTasks.xml must not exist on OJS 3.5');
+    $pluginSrc = (string) file_get_contents($root . '/S3StoragePlugin.php');
+    expect(str_contains($pluginSrc, 'implements HasTaskScheduler'), 'OJS 3.5 plugin implements HasTaskScheduler');
+    expect(str_contains($pluginSrc, 'Notification::NOTIFICATION_TYPE_SUCCESS'), 'OJS 3.5 uses PKP\\notification\\Notification');
+    expect(!str_contains($pluginSrc, 'PKPNotification'), 'OJS 3.5 must not reference removed PKPNotification');
 });
 
 test('S3Client honors configurable timeout and maxRetries bounds', function () {
