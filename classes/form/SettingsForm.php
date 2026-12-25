@@ -26,6 +26,13 @@ use PKP\form\validation\FormValidatorPost;
 
 class SettingsForm extends Form
 {
+    /** @var array<int, string> supported storage modes */
+    public const ALLOWED_STORAGE_MODES = [
+        S3StoragePlugin::MODE_DISABLED,
+        S3StoragePlugin::MODE_BACKUP,
+        S3StoragePlugin::MODE_OFFLOAD,
+    ];
+
     /** @var array<int, string> supported serving modes */
     public const ALLOWED_SERVE_MODES = ['proxy', 'presigned', 'redirect'];
 
@@ -41,7 +48,10 @@ class SettingsForm extends Form
         'secretAccessKey' => 'string',
         'usePathStyle' => 'bool',
         'keyPrefix' => 'string',
-        'offloadEnabled' => 'bool',
+        'storageMode' => 'string',
+        'mirrorDelete' => 'bool',
+        'mirrorTimeout' => 'int',
+        'mirrorRetries' => 'int',
         'serveMode' => 'string',
         'publicBaseUrl' => 'string',
         'fullTextIndexing' => 'bool',
@@ -110,6 +120,16 @@ class SettingsForm extends Form
 
         $this->addCheck(new FormValidatorCustom(
             $this,
+            'storageMode',
+            'required',
+            'plugins.generic.s3Storage.error.invalidStorageMode',
+            function ($value): bool {
+                return in_array((string) $value, self::ALLOWED_STORAGE_MODES, true);
+            }
+        ));
+
+        $this->addCheck(new FormValidatorCustom(
+            $this,
             'serveMode',
             'required',
             'plugins.generic.s3Storage.error.invalidServeMode',
@@ -152,7 +172,11 @@ class SettingsForm extends Form
             }
             $this->_data[$name] = $this->plugin->getSetting(S3StoragePlugin::SITE_CONTEXT, $name);
         }
-        // defaults for a fresh installation
+        // defaults for a fresh installation + backward compat from offloadEnabled
+        $this->_data['storageMode'] = $this->plugin->getStorageMode();
+        $this->_data['mirrorDelete'] = (bool) ($this->_data['mirrorDelete'] ?? false);
+        $this->_data['mirrorTimeout'] = max(5, min(120, (int) ($this->_data['mirrorTimeout'] ?: 20)));
+        $this->_data['mirrorRetries'] = max(0, min(5, (int) ($this->_data['mirrorRetries'] ?? 2)));
         $this->_data['region'] ??= 'auto';
         $this->_data['usePathStyle'] ??= true;
         $this->_data['serveMode'] ??= 'proxy';
@@ -218,11 +242,27 @@ class SettingsForm extends Form
         $originPort = isset($urlParts['port']) ? ':' . (int) $urlParts['port'] : '';
         $siteOrigin = $originScheme . '://' . $originHost . $originPort;
 
+        $failedMirrorItems = array_values($this->plugin->loadFailedMirrorQueue());
+        $failedMirrorLines = [];
+        foreach ($failedMirrorItems as $item) {
+            $failedMirrorLines[] = $item['path']
+                . ' (attempts: ' . (int) $item['attempts']
+                . ($item['lastAttempt'] !== '' ? ', ' . $item['lastAttempt'] : '')
+                . ') — ' . $item['error'];
+        }
+
         $templateMgr->assign([
             'pluginName' => $this->plugin->getName(),
             'hasSecretKey' => $hasSecretKey,
             'siteOrigin' => $siteOrigin,
             'corsPolicyJson' => S3StoragePlugin::buildCorsPolicyJson($siteOrigin),
+            'storageModes' => [
+                S3StoragePlugin::MODE_DISABLED => __('plugins.generic.s3Storage.behavior.storageMode.disabled'),
+                S3StoragePlugin::MODE_BACKUP => __('plugins.generic.s3Storage.behavior.storageMode.backup'),
+                S3StoragePlugin::MODE_OFFLOAD => __('plugins.generic.s3Storage.behavior.storageMode.offload'),
+            ],
+            'failedMirrorCount' => count($failedMirrorItems),
+            'failedMirrorLines' => $failedMirrorLines,
             'providerPresets' => [
                 'custom' => __('plugins.generic.s3Storage.settings.provider.custom'),
                 'cloudflare_r2' => __('plugins.generic.s3Storage.settings.provider.cloudflare_r2'),
@@ -286,9 +326,19 @@ class SettingsForm extends Form
             if ($type === 'bool') {
                 $value = (bool) $value;
             } elseif ($type === 'int') {
-                $value = max(1, min(self::MAX_BATCH_SIZE, (int) $value));
+                if ($name === 'mirrorTimeout') {
+                    $value = max(5, min(120, (int) $value));
+                } elseif ($name === 'mirrorRetries') {
+                    $value = max(0, min(5, (int) $value));
+                } else {
+                    $value = max(1, min(self::MAX_BATCH_SIZE, (int) $value));
+                }
             } else {
                 $value = trim((string) $value);
+            }
+
+            if ($name === 'storageMode' && !in_array($value, self::ALLOWED_STORAGE_MODES, true)) {
+                $value = S3StoragePlugin::MODE_DISABLED;
             }
 
             if ($name === 'serveMode' && !in_array($value, self::ALLOWED_SERVE_MODES, true)) {
@@ -316,6 +366,14 @@ class SettingsForm extends Form
 
             $this->plugin->updateSetting(S3StoragePlugin::SITE_CONTEXT, $name, $value, $type);
         }
+        // Keep legacy offloadEnabled flag in sync for backward compatibility.
+        $storageMode = (string) $this->getData('storageMode');
+        $this->plugin->updateSetting(
+            S3StoragePlugin::SITE_CONTEXT,
+            'offloadEnabled',
+            $storageMode === S3StoragePlugin::MODE_OFFLOAD,
+            'bool'
+        );
         $this->plugin->clearSettingsCache();
         parent::execute(...$functionArgs);
     }

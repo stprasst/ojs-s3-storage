@@ -139,17 +139,79 @@
 			{rdelim}
 		{rdelim});
 
-		// Toggle CORS helper visibility based on serving mode.
-		function syncCorsVisibility() {ldelim}
-			var mode = field('serveMode').val();
-			if (mode === 'presigned' || mode === 'redirect') {ldelim}
+		// Toggle mode-specific option panels & CORS helper visibility.
+		function syncModeVisibility() {ldelim}
+			var storageMode = field('storageMode').val();
+			$('#s3StorageBackupOptions').toggle(storageMode === 'backup');
+			$('#s3StorageOffloadOptions').toggle(storageMode === 'offload');
+			var hasMirrorQueue = Number($('#s3StorageMirrorQueueCount').attr('data-count') || 0) > 0;
+			$('#s3StorageMirrorQueueBox').toggle(storageMode === 'backup' || hasMirrorQueue);
+
+			var serveMode = field('serveMode').val();
+			if (storageMode === 'offload' && (serveMode === 'presigned' || serveMode === 'redirect')) {ldelim}
 				$('#s3StorageCorsBox').show();
 			{rdelim} else {ldelim}
 				$('#s3StorageCorsBox').hide();
 			{rdelim}
 		{rdelim}
-		field('serveMode').on('change', syncCorsVisibility);
-		syncCorsVisibility();
+		field('storageMode').on('change', syncModeVisibility);
+		field('serveMode').on('change', syncModeVisibility);
+		syncModeVisibility();
+
+		// Retry failed Active Backup (Mirror) queue.
+		$('#s3StorageRetryMirrorBtn').on('click', function() {ldelim}
+			var url = '{url router=\PKP\core\PKPApplication::ROUTE_COMPONENT op="manage" category="generic" plugin=$pluginName verb="retryMirrorQueue" escape=false}';
+			$('#s3StorageRetryMirrorBtn, #s3StorageClearMirrorBtn').prop('disabled', true);
+			$('#s3StorageMirrorQueueStatus').attr('class', '').text('{translate|escape:"javascript" key="plugins.generic.s3Storage.mirror.retrying"}');
+			$.post(url, {ldelim} 'csrfToken': field('csrfToken').val() {rdelim}, function(json) {ldelim}
+				$('#s3StorageRetryMirrorBtn, #s3StorageClearMirrorBtn').prop('disabled', false);
+				if (!json || !json.status || !json.content) {ldelim}
+					$('#s3StorageMirrorQueueStatus').attr('class', 's3StorageErrText').text((json && json.content) ? json.content : '{translate|escape:"javascript" key="plugins.generic.s3Storage.migrate.requestError"}');
+					return;
+				{rdelim}
+				var r = json.content;
+				var rem = Number(r.remaining) || 0;
+				$('#s3StorageMirrorQueueCount').attr('data-count', rem).text(rem)
+					.toggleClass('s3StorageErrText', rem > 0)
+					.toggleClass('s3StorageOkText', rem === 0);
+				$('#s3StorageMirrorQueueStatus')
+					.attr('class', rem === 0 ? 's3StorageOkText' : 's3StorageWarnText')
+					.text('{translate|escape:"javascript" key="plugins.generic.s3Storage.mirror.retryResult"} ' +
+						'{translate|escape:"javascript" key="plugins.generic.s3Storage.migrate.uploaded"}: ' + (Number(r.succeeded) || 0) +
+						', {translate|escape:"javascript" key="plugins.generic.s3Storage.migrate.errors"}: ' + (Number(r.failed) || 0) +
+						', {translate|escape:"javascript" key="plugins.generic.s3Storage.mirror.remaining"}: ' + rem);
+				if (r.items && r.items.length) {ldelim}
+					var lines = r.items.map(function(it) {ldelim}
+						return it.path + ' (attempts: ' + it.attempts + (it.lastAttempt ? ', ' + it.lastAttempt : '') + ') — ' + it.error;
+					{rdelim}).join('\n');
+					$('#s3StorageMirrorQueueLog').text(lines).show();
+					$('#s3StorageRetryMirrorBtn, #s3StorageClearMirrorBtn').show();
+				{rdelim} else {ldelim}
+					$('#s3StorageMirrorQueueLog').hide().empty();
+					$('#s3StorageRetryMirrorBtn, #s3StorageClearMirrorBtn').hide();
+				{rdelim}
+			{rdelim}, 'json').fail(function() {ldelim}
+				$('#s3StorageRetryMirrorBtn, #s3StorageClearMirrorBtn').prop('disabled', false);
+				$('#s3StorageMirrorQueueStatus').attr('class', 's3StorageErrText').text('{translate|escape:"javascript" key="plugins.generic.s3Storage.migrate.requestError"}');
+			{rdelim});
+			return false;
+		{rdelim});
+
+		$('#s3StorageClearMirrorBtn').on('click', function() {ldelim}
+			if (!window.confirm('{translate|escape:"javascript" key="plugins.generic.s3Storage.mirror.clearConfirm"}')) {ldelim}
+				return false;
+			{rdelim}
+			var url = '{url router=\PKP\core\PKPApplication::ROUTE_COMPONENT op="manage" category="generic" plugin=$pluginName verb="clearMirrorQueue" escape=false}';
+			$.post(url, {ldelim} 'csrfToken': field('csrfToken').val() {rdelim}, function(json) {ldelim}
+				if (json && json.status) {ldelim}
+					$('#s3StorageMirrorQueueCount').attr('data-count', 0).text('0').removeClass('s3StorageErrText').addClass('s3StorageOkText');
+					$('#s3StorageMirrorQueueLog').hide().empty();
+					$('#s3StorageRetryMirrorBtn, #s3StorageClearMirrorBtn').hide();
+					$('#s3StorageMirrorQueueStatus').attr('class', 's3StorageOkText').text('{translate|escape:"javascript" key="plugins.generic.s3Storage.mirror.cleared"}');
+				{rdelim}
+			{rdelim}, 'json');
+			return false;
+		{rdelim});
 
 		// Copy CORS JSON to clipboard.
 		$('#s3StorageCopyCorsBtn').on('click', function() {ldelim}
@@ -628,33 +690,62 @@
 		{/fbvFormArea}
 
 		{fbvFormArea id="s3StorageBehavior" title="plugins.generic.s3Storage.behavior.title"}
-			{fbvFormSection list=true}
-				{fbvElement type="checkbox" id="s3StorageOffload" name="offloadEnabled" value="1" checked=$offloadEnabled label="plugins.generic.s3Storage.behavior.offload"}
-			{/fbvFormSection}
-			<p class="description">{translate key="plugins.generic.s3Storage.behavior.offload.description"}</p>
 			{fbvFormSection}
-				{fbvElement type="select" id="s3StorageServeMode" name="serveMode" from=$serveModes selected=$serveMode translate=false label="plugins.generic.s3Storage.behavior.serveMode" size=$fbvStyles.size.LARGE}
+				{fbvElement type="select" id="s3StorageMode" name="storageMode" from=$storageModes selected=$storageMode translate=false label="plugins.generic.s3Storage.behavior.storageMode" size=$fbvStyles.size.LARGE}
+				<p class="description">{translate key="plugins.generic.s3Storage.behavior.storageMode.description"}</p>
 			{/fbvFormSection}
 
-			<div id="s3StorageCorsBox" class="s3StorageCorsBox" style="display:none;">
-				<strong>{translate key="plugins.generic.s3Storage.cors.title"}</strong>
-				<p class="description">{translate key="plugins.generic.s3Storage.cors.description"} <code>{$siteOrigin|escape}</code></p>
-				<pre id="s3StorageCorsJson" class="s3StorageCorsCode">{$corsPolicyJson|escape}</pre>
+			<div id="s3StorageBackupOptions" class="s3StorageCorsBox" style="display:none;">
+				<strong>{translate key="plugins.generic.s3Storage.mirror.optionsTitle"}</strong>
+				<p class="description">{translate key="plugins.generic.s3Storage.mirror.optionsDescription"}</p>
+				{fbvFormSection list=true}
+					{fbvElement type="checkbox" id="s3StorageMirrorDelete" name="mirrorDelete" value="1" checked=$mirrorDelete label="plugins.generic.s3Storage.mirror.delete"}
+				{/fbvFormSection}
+				{fbvFormSection}
+					{fbvElement type="text" id="s3StorageMirrorTimeout" name="mirrorTimeout" value=$mirrorTimeout label="plugins.generic.s3Storage.mirror.timeout" size=$fbvStyles.size.SMALL inline=true}
+					{fbvElement type="text" id="s3StorageMirrorRetries" name="mirrorRetries" value=$mirrorRetries label="plugins.generic.s3Storage.mirror.retries" size=$fbvStyles.size.SMALL inline=true}
+				{/fbvFormSection}
+			</div>
+
+			<div id="s3StorageMirrorQueueBox" class="s3StorageCorsBox" style="{if $storageMode != 'backup' && $failedMirrorCount == 0}display:none;{/if}">
+				<strong>{translate key="plugins.generic.s3Storage.mirror.queueTitle"}:</strong>
+				<span id="s3StorageMirrorQueueCount" data-count="{$failedMirrorCount|escape}" class="{if $failedMirrorCount > 0}s3StorageErrText{else}s3StorageOkText{/if}">{$failedMirrorCount|escape}</span>
+				<p class="description">{translate key="plugins.generic.s3Storage.mirror.queueDescription"}</p>
+				<pre id="s3StorageMirrorQueueLog" class="s3StorageLogBox" style="{if !$failedMirrorLines}display:none;{/if}">{foreach from=$failedMirrorLines item=line}{$line|escape}
+{/foreach}</pre>
 				<div class="s3StorageActions">
-					<button type="button" class="button" id="s3StorageCopyCorsBtn">{translate key="plugins.generic.s3Storage.cors.copy"}</button>
-					<button type="button" class="button" id="s3StorageTestCorsBtn">{translate key="plugins.generic.s3Storage.cors.test"}</button>
-					<span id="s3StorageCorsResult"></span>
+					<button type="button" class="button" id="s3StorageRetryMirrorBtn" style="{if $failedMirrorCount == 0}display:none;{/if}">{translate key="plugins.generic.s3Storage.mirror.retryBtn"}</button>
+					<button type="button" class="button" id="s3StorageClearMirrorBtn" style="{if $failedMirrorCount == 0}display:none;{/if}">{translate key="plugins.generic.s3Storage.mirror.clearBtn"}</button>
+					<span id="s3StorageMirrorQueueStatus"></span>
 				</div>
 			</div>
 
-			{fbvFormSection}
-				{fbvElement type="text" id="s3StoragePublicBaseUrl" name="publicBaseUrl" value=$publicBaseUrl label="plugins.generic.s3Storage.behavior.publicBaseUrl" maxlength="255" size=$fbvStyles.size.LARGE}
-				<p class="description">{translate key="plugins.generic.s3Storage.behavior.publicBaseUrl.description"}</p>
-			{/fbvFormSection}
-			{fbvFormSection list=true}
-				{fbvElement type="checkbox" id="s3StorageFullText" name="fullTextIndexing" value="1" checked=$fullTextIndexing label="plugins.generic.s3Storage.behavior.fullTextIndexing"}
-			{/fbvFormSection}
-			<p class="description">{translate key="plugins.generic.s3Storage.behavior.fullTextIndexing.description"}</p>
+			<div id="s3StorageOffloadOptions">
+				{fbvFormSection}
+					{fbvElement type="select" id="s3StorageServeMode" name="serveMode" from=$serveModes selected=$serveMode translate=false label="plugins.generic.s3Storage.behavior.serveMode" size=$fbvStyles.size.LARGE}
+				{/fbvFormSection}
+
+				<div id="s3StorageCorsBox" class="s3StorageCorsBox" style="display:none;">
+					<strong>{translate key="plugins.generic.s3Storage.cors.title"}</strong>
+					<p class="description">{translate key="plugins.generic.s3Storage.cors.description"} <code>{$siteOrigin|escape}</code></p>
+					<pre id="s3StorageCorsJson" class="s3StorageCorsCode">{$corsPolicyJson|escape}</pre>
+					<div class="s3StorageActions">
+						<button type="button" class="button" id="s3StorageCopyCorsBtn">{translate key="plugins.generic.s3Storage.cors.copy"}</button>
+						<button type="button" class="button" id="s3StorageTestCorsBtn">{translate key="plugins.generic.s3Storage.cors.test"}</button>
+						<span id="s3StorageCorsResult"></span>
+					</div>
+				</div>
+
+				{fbvFormSection}
+					{fbvElement type="text" id="s3StoragePublicBaseUrl" name="publicBaseUrl" value=$publicBaseUrl label="plugins.generic.s3Storage.behavior.publicBaseUrl" maxlength="255" size=$fbvStyles.size.LARGE}
+					<p class="description">{translate key="plugins.generic.s3Storage.behavior.publicBaseUrl.description"}</p>
+				{/fbvFormSection}
+				{fbvFormSection list=true}
+					{fbvElement type="checkbox" id="s3StorageFullText" name="fullTextIndexing" value="1" checked=$fullTextIndexing label="plugins.generic.s3Storage.behavior.fullTextIndexing"}
+				{/fbvFormSection}
+				<p class="description">{translate key="plugins.generic.s3Storage.behavior.fullTextIndexing.description"}</p>
+			</div>
+
 			{fbvFormSection list=true}
 				{fbvElement type="checkbox" id="s3StorageDeleteLocal" name="deleteLocalAfterUpload" value="1" checked=$deleteLocalAfterUpload label="plugins.generic.s3Storage.migrate.deleteLocal"}
 			{/fbvFormSection}

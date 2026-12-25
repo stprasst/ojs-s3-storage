@@ -26,12 +26,14 @@ use APP\journal\Journal;
 use APP\notification\NotificationManager;
 use APP\plugins\generic\s3Storage\classes\form\SettingsForm;
 use APP\plugins\generic\s3Storage\classes\Migrator;
+use APP\plugins\generic\s3Storage\classes\MirrorAdapter;
 use APP\plugins\generic\s3Storage\classes\S3Adapter;
 use APP\plugins\generic\s3Storage\classes\S3Client;
 use APP\plugins\generic\s3Storage\classes\S3Exception;
 use APP\plugins\generic\s3Storage\classes\StorageAuditor;
 use APP\template\TemplateManager;
 use Illuminate\Support\Facades\DB;
+use League\Flysystem\FilesystemAdapter;
 use PKP\config\Config;
 use PKP\core\JSONMessage;
 use PKP\db\DAORegistry;
@@ -58,6 +60,14 @@ class S3StoragePlugin extends GenericPlugin
     /** Maximum file size (bytes) downloaded into temp for optional full-text indexing (50 MiB) */
     public const MAX_FULLTEXT_INDEX_BYTES = 50 * 1024 * 1024;
 
+    /** Maximum failed active-backup paths persisted in plugin_settings */
+    public const MAX_FAILED_MIRROR_QUEUE = 500;
+
+    /** Storage modes */
+    public const MODE_DISABLED = 'disabled';
+    public const MODE_BACKUP = 'backup';
+    public const MODE_OFFLOAD = 'offload';
+
     /** Prefix marking AES-256-GCM encrypted secrets in plugin_settings */
     private const SECRET_PREFIX = 'enc:v1:';
 
@@ -73,6 +83,12 @@ class S3StoragePlugin extends GenericPlugin
     /** @var bool whether cleanupStagedFiles() has been registered as a shutdown callback */
     private bool $cleanupRegistered = false;
 
+    /** @var array<string, array{op:string,path:string,mimeType:?string,isDir:bool}> pending Active Backup ops flushed on shutdown */
+    private array $pendingMirrorOps = [];
+
+    /** @var bool whether flushMirrorQueue() has been registered as a shutdown callback */
+    private bool $mirrorShutdownRegistered = false;
+
     /**
      * @copydoc LazyLoadPlugin::register()
      */
@@ -85,7 +101,8 @@ class S3StoragePlugin extends GenericPlugin
         if (!$this->getEnabled($mainContextId) && !$this->getEnabled(self::SITE_CONTEXT)) {
             return $success;
         }
-        if ($this->getSetting(self::SITE_CONTEXT, 'offloadEnabled')) {
+        $mode = $this->getStorageMode();
+        if ($mode === self::MODE_OFFLOAD) {
             Hook::add('File::adapter', [$this, 'callbackFileAdapter']);
             Hook::add('File::download', [$this, 'callbackFileDownload']);
             // Stage offloaded submission files locally just-in-time when an
@@ -95,8 +112,26 @@ class S3StoragePlugin extends GenericPlugin
             // directly; skip by default, or optionally stage into temp when
             // fullTextIndexing is enabled in plugin settings.
             Hook::add('ArticleSearchIndex::submissionFileChanged', [$this, 'callbackSearchIndexing']);
+        } elseif ($mode === self::MODE_BACKUP) {
+            // Active Backup (Mirror): local disk remains primary for all reads,
+            // writes, downloads, email attachments, and full-text search;
+            // every new local write is automatically backed up to S3/R2 on shutdown.
+            Hook::add('File::adapter', [$this, 'callbackFileAdapter']);
         }
         return $success;
+    }
+
+    /**
+     * Resolve the active storage mode ('disabled', 'backup', or 'offload'),
+     * transparently migrating legacy v1.0-v1.4 offloadEnabled settings.
+     */
+    public function getStorageMode(): string
+    {
+        $mode = (string) ($this->getSetting(self::SITE_CONTEXT, 'storageMode') ?? '');
+        if (in_array($mode, [self::MODE_DISABLED, self::MODE_BACKUP, self::MODE_OFFLOAD], true)) {
+            return $mode;
+        }
+        return $this->getSetting(self::SITE_CONTEXT, 'offloadEnabled') ? self::MODE_OFFLOAD : self::MODE_DISABLED;
     }
 
     /**
@@ -397,6 +432,22 @@ class S3StoragePlugin extends GenericPlugin
                     return new JSONMessage(false, $e->getMessage());
                 }
 
+            case 'retryMirrorQueue':
+                if (!$this->checkManageCsrf($request)) {
+                    return new JSONMessage(false, __('plugins.generic.s3Storage.error.csrf'));
+                }
+                if ($result = $this->retryFailedMirrorQueue()) {
+                    return new JSONMessage(true, $result);
+                }
+                return new JSONMessage(false, __('plugins.generic.s3Storage.error.storageNotConfigured'));
+
+            case 'clearMirrorQueue':
+                if (!$this->checkManageCsrf($request)) {
+                    return new JSONMessage(false, __('plugins.generic.s3Storage.error.csrf'));
+                }
+                $this->updateSetting(self::SITE_CONTEXT, 'failedMirrorQueue', [], 'object');
+                return new JSONMessage(true, ['cleared' => true]);
+
             case 'migrateStats':
                 if (!$this->checkManageCsrf($request)) {
                     return new JSONMessage(false, __('plugins.generic.s3Storage.error.csrf'));
@@ -420,12 +471,37 @@ class S3StoragePlugin extends GenericPlugin
     //
 
     /**
-     * File::adapter — replace OJS's local Flysystem adapter with the
-     * bucket so every file handled by PKPFileService is stored remotely.
+     * File::adapter — in 'offload' mode replaces OJS's local adapter with
+     * S3Adapter; in 'backup' mode wraps OJS's local adapter with MirrorAdapter
+     * so writes always hit local disk FIRST and are mirrored to S3/R2 on shutdown.
      */
     public function callbackFileAdapter($hookName, $args)
     {
         $adapter =& $args[0];
+        $mode = $this->getStorageMode();
+
+        if ($mode === self::MODE_BACKUP) {
+            if (!($adapter instanceof FilesystemAdapter) || ($adapter instanceof MirrorAdapter)) {
+                return Hook::CONTINUE;
+            }
+            if ($this->getMirrorClient() === null) {
+                return Hook::CONTINUE;
+            }
+            $settings = $this->loadSettings();
+            $mirrorDelete = (bool) ($settings['mirrorDelete'] ?? false);
+            $adapter = new MirrorAdapter(
+                $adapter,
+                [$this, 'enqueueMirrorUpload'],
+                $mirrorDelete ? [$this, 'enqueueMirrorDelete'] : null,
+                $mirrorDelete
+            );
+            return Hook::ABORT;
+        }
+
+        if ($mode !== self::MODE_OFFLOAD) {
+            return Hook::CONTINUE;
+        }
+
         $client = $this->getClient();
         if ($client === null) {
             // incomplete configuration: keep local storage as a safe fallback
@@ -433,6 +509,261 @@ class S3StoragePlugin extends GenericPlugin
         }
         $adapter = new S3Adapter($client);
         return Hook::ABORT;
+    }
+
+    /**
+     * Queue a locally-written file path to be backed up to S3/R2 on request shutdown.
+     */
+    public function enqueueMirrorUpload(string $path, ?string $mimeType = null): void
+    {
+        $norm = ltrim(str_replace('\\', '/', trim($path)), '/');
+        if ($norm === '') {
+            return;
+        }
+        $this->pendingMirrorOps[$norm] = [
+            'op' => 'upload',
+            'path' => $norm,
+            'mimeType' => $mimeType,
+            'isDir' => false,
+        ];
+        $this->registerMirrorShutdown();
+    }
+
+    /**
+     * Queue a locally-deleted path to be deleted from S3/R2 on request shutdown
+     * (invoked only when mirrorDelete is explicitly enabled).
+     */
+    public function enqueueMirrorDelete(string $path, bool $isDir = false): void
+    {
+        $norm = ltrim(str_replace('\\', '/', trim($path)), '/');
+        if ($norm === '') {
+            return;
+        }
+        $this->pendingMirrorOps[$norm] = [
+            'op' => 'delete',
+            'path' => $norm,
+            'mimeType' => null,
+            'isDir' => $isDir,
+        ];
+        $this->registerMirrorShutdown();
+    }
+
+    /**
+     * Flush pending Active Backup operations on PHP shutdown (after sending the
+     * HTTP response on PHP-FPM). Any upload error is recorded to failedMirrorQueue
+     * for one-click retry in Settings; never throws or disrupts OJS.
+     */
+    public function flushMirrorQueue(): void
+    {
+        if (empty($this->pendingMirrorOps)) {
+            return;
+        }
+        $ops = $this->pendingMirrorOps;
+        $this->pendingMirrorOps = [];
+
+        if (PHP_SAPI !== 'cli' && function_exists('fastcgi_finish_request')) {
+            @fastcgi_finish_request();
+        }
+
+        $client = $this->getMirrorClient();
+        if ($client === null) {
+            return;
+        }
+
+        $filesDirReal = realpath((string) Config::getVar('files', 'files_dir'));
+        $rootNorm = $filesDirReal !== false ? rtrim(str_replace('\\', '/', $filesDirReal), '/') : '';
+
+        $failedQueue = $this->loadFailedMirrorQueue();
+        $queueDirty = false;
+
+        foreach ($ops as $op) {
+            $path = (string) $op['path'];
+            if ($op['op'] === 'delete') {
+                try {
+                    if (!empty($op['isDir'])) {
+                        $prefix = trim($path, '/') . '/';
+                        if ($prefix !== '/') {
+                            $batch = [];
+                            foreach ($client->iterateKeys($prefix) as $obj) {
+                                $batch[] = $obj['key'];
+                                if (count($batch) >= S3Client::DELETE_BATCH_SIZE) {
+                                    $client->deleteObjects($batch);
+                                    $batch = [];
+                                }
+                            }
+                            if (!empty($batch)) {
+                                $client->deleteObjects($batch);
+                            }
+                        }
+                    } else {
+                        $client->deleteObject($path);
+                    }
+                    if (isset($failedQueue[$path])) {
+                        unset($failedQueue[$path]);
+                        $queueDirty = true;
+                    }
+                } catch (\Throwable $e) {
+                    error_log('s3Storage: mirror delete failed for "' . $path . '" (' . $e->getMessage() . ')');
+                }
+                continue;
+            }
+
+            if ($rootNorm === '') {
+                continue;
+            }
+            $localPath = $this->resolveSafeFilesDirPath($rootNorm, $path);
+            if ($localPath === null || !is_file($localPath)) {
+                continue;
+            }
+
+            try {
+                $this->uploadLocalFileToMirror($client, $path, $localPath, $op['mimeType']);
+                if (isset($failedQueue[$path])) {
+                    unset($failedQueue[$path]);
+                    $queueDirty = true;
+                }
+            } catch (\Throwable $e) {
+                $prevAttempts = isset($failedQueue[$path]['attempts']) ? (int) $failedQueue[$path]['attempts'] : 0;
+                $failedQueue[$path] = [
+                    'path' => $path,
+                    'error' => substr($e->getMessage(), 0, 240),
+                    'attempts' => $prevAttempts + 1,
+                    'lastAttempt' => gmdate('Y-m-d H:i:s') . ' UTC',
+                ];
+                $queueDirty = true;
+                error_log('s3Storage: active backup failed for "' . $path . '" (' . $e->getMessage() . ')');
+            }
+        }
+
+        if ($queueDirty) {
+            $this->saveFailedMirrorQueue($failedQueue);
+        }
+    }
+
+    /**
+     * Retry all (or a batch of) entries in failedMirrorQueue from Settings UI.
+     */
+    public function retryFailedMirrorQueue(int $limit = 50): ?array
+    {
+        $client = $this->getMirrorClient();
+        if ($client === null) {
+            return null;
+        }
+        $filesDirReal = realpath((string) Config::getVar('files', 'files_dir'));
+        $rootNorm = $filesDirReal !== false ? rtrim(str_replace('\\', '/', $filesDirReal), '/') : '';
+
+        $failedQueue = $this->loadFailedMirrorQueue();
+        $succeeded = 0;
+        $failed = 0;
+        $missingLocal = 0;
+        $processed = 0;
+
+        foreach (array_keys($failedQueue) as $path) {
+            if ($processed >= max(1, $limit)) {
+                break;
+            }
+            $processed++;
+            $localPath = $rootNorm !== '' ? $this->resolveSafeFilesDirPath($rootNorm, (string) $path) : null;
+            if ($localPath === null || !is_file($localPath)) {
+                unset($failedQueue[$path]);
+                $missingLocal++;
+                continue;
+            }
+            try {
+                $this->uploadLocalFileToMirror($client, (string) $path, $localPath, null);
+                unset($failedQueue[$path]);
+                $succeeded++;
+            } catch (\Throwable $e) {
+                $prevAttempts = (int) ($failedQueue[$path]['attempts'] ?? 0);
+                $failedQueue[$path] = [
+                    'path' => (string) $path,
+                    'error' => substr($e->getMessage(), 0, 240),
+                    'attempts' => $prevAttempts + 1,
+                    'lastAttempt' => gmdate('Y-m-d H:i:s') . ' UTC',
+                ];
+                $failed++;
+            }
+        }
+
+        $this->saveFailedMirrorQueue($failedQueue);
+
+        return [
+            'succeeded' => $succeeded,
+            'failed' => $failed,
+            'missingLocal' => $missingLocal,
+            'remaining' => count($failedQueue),
+            'items' => array_values($failedQueue),
+        ];
+    }
+
+    /**
+     * Return the persisted failed Active Backup queue keyed by relative path.
+     *
+     * @return array<string, array{path:string,error:string,attempts:int,lastAttempt:string}>
+     */
+    public function loadFailedMirrorQueue(): array
+    {
+        $raw = $this->getSetting(self::SITE_CONTEXT, 'failedMirrorQueue');
+        if (!is_array($raw)) {
+            return [];
+        }
+        $out = [];
+        foreach ($raw as $key => $item) {
+            if (is_array($item) && !empty($item['path'])) {
+                $p = (string) $item['path'];
+                $out[$p] = [
+                    'path' => $p,
+                    'error' => (string) ($item['error'] ?? ''),
+                    'attempts' => (int) ($item['attempts'] ?? 1),
+                    'lastAttempt' => (string) ($item['lastAttempt'] ?? ''),
+                ];
+            }
+        }
+        return $out;
+    }
+
+    private function saveFailedMirrorQueue(array $queue): void
+    {
+        if (count($queue) > self::MAX_FAILED_MIRROR_QUEUE) {
+            $queue = array_slice($queue, -self::MAX_FAILED_MIRROR_QUEUE, null, true);
+        }
+        $this->updateSetting(self::SITE_CONTEXT, 'failedMirrorQueue', $queue, 'object');
+    }
+
+    private function registerMirrorShutdown(): void
+    {
+        if (!$this->mirrorShutdownRegistered) {
+            $this->mirrorShutdownRegistered = true;
+            register_shutdown_function([$this, 'flushMirrorQueue']);
+        }
+    }
+
+    private function uploadLocalFileToMirror(S3Client $client, string $path, string $localPath, ?string $mimeType): void
+    {
+        $resolvedMime = $mimeType;
+        if ($resolvedMime === null || $resolvedMime === '') {
+            $row = DB::table('files')->where('path', $path)->first(['mimetype']);
+            if ($row && !empty($row->mimetype)) {
+                $resolvedMime = (string) $row->mimetype;
+            }
+        }
+        $localSize = (int) filesize($localPath);
+        $localMd5 = ($localSize < S3Client::MULTIPART_THRESHOLD) ? @md5_file($localPath) : false;
+        $stream = @fopen($localPath, 'rb');
+        if ($stream === false) {
+            throw new S3Exception('unable to open local file for mirror backup');
+        }
+        try {
+            $etag = $client->putObject($path, $stream, $localSize, $resolvedMime ?: 'application/octet-stream');
+        } finally {
+            if (is_resource($stream)) {
+                fclose($stream);
+            }
+        }
+        if ($localMd5 !== false && preg_match('/^[a-f0-9]{32}$/i', $etag)
+            && strtolower($etag) !== strtolower($localMd5)) {
+            throw new S3Exception('ETag/MD5 checksum mismatch during mirror backup');
+        }
     }
 
     /**
@@ -783,7 +1114,8 @@ class S3StoragePlugin extends GenericPlugin
         if ($this->settingsCache === null) {
             $names = [
                 'endpoint', 'region', 'bucket', 'accessKeyId', 'secretAccessKey',
-                'usePathStyle', 'keyPrefix', 'offloadEnabled', 'serveMode',
+                'usePathStyle', 'keyPrefix', 'storageMode', 'offloadEnabled',
+                'mirrorDelete', 'mirrorTimeout', 'mirrorRetries', 'serveMode',
                 'publicBaseUrl', 'fullTextIndexing', 'deleteLocalAfterUpload',
                 'migrateBatchSize', 'verifySsl',
             ];
@@ -794,6 +1126,11 @@ class S3StoragePlugin extends GenericPlugin
                     $val = $this->decryptSecret($val);
                 }
                 $this->settingsCache[$name] = $val;
+            }
+            if (!in_array((string) ($this->settingsCache['storageMode'] ?? ''), [self::MODE_DISABLED, self::MODE_BACKUP, self::MODE_OFFLOAD], true)) {
+                $this->settingsCache['storageMode'] = !empty($this->settingsCache['offloadEnabled'])
+                    ? self::MODE_OFFLOAD
+                    : self::MODE_DISABLED;
             }
         }
         return $this->settingsCache;
@@ -900,6 +1237,31 @@ class S3StoragePlugin extends GenericPlugin
             'verifySsl' => (bool) ($s['verifySsl'] ?? true),
         ]);
         return $this->client;
+    }
+
+    /**
+     * Build an S3 client configured with Active Backup's timeout and retry limits.
+     */
+    public function getMirrorClient(): ?S3Client
+    {
+        $s = $this->loadSettings();
+        if (empty($s['endpoint']) || empty($s['bucket']) || empty($s['accessKeyId']) || empty($s['secretAccessKey'])) {
+            return null;
+        }
+        $timeout = max(5, min(120, (int) ($s['mirrorTimeout'] ?? 20)));
+        $maxRetries = max(0, min(5, (int) ($s['mirrorRetries'] ?? 2)));
+        return new S3Client([
+            'endpoint' => (string) $s['endpoint'],
+            'region' => (string) ($s['region'] ?: 'auto'),
+            'bucket' => (string) $s['bucket'],
+            'accessKeyId' => (string) $s['accessKeyId'],
+            'secretAccessKey' => (string) $s['secretAccessKey'],
+            'usePathStyle' => (bool) ($s['usePathStyle'] ?? true),
+            'keyPrefix' => (string) ($s['keyPrefix'] ?? ''),
+            'timeout' => $timeout,
+            'maxRetries' => $maxRetries,
+            'verifySsl' => (bool) ($s['verifySsl'] ?? true),
+        ]);
     }
 
     /**

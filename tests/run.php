@@ -304,6 +304,33 @@ test('StorageAuditor::formatBytes() and CLI tools exist', function () use ($root
     expect(is_file($root . '/tools/migrate.php'), 'tools/migrate.php exists');
     expect(is_file($root . '/tools/audit.php'), 'tools/audit.php exists');
     expect(is_file($root . '/tools/syncBuckets.php'), 'tools/syncBuckets.php exists');
+    expect(is_file($root . '/classes/MirrorAdapter.php'), 'classes/MirrorAdapter.php exists');
+});
+
+test('S3Client honors configurable timeout and maxRetries bounds', function () {
+    $client = new S3Client([
+        'endpoint' => 'https://acc123.r2.cloudflarestorage.com',
+        'bucket' => 'ojs-bucket',
+        'accessKeyId' => 'AKIA_TEST',
+        'secretAccessKey' => 'SECRET_TEST',
+        'timeout' => 15,
+        'maxRetries' => 4,
+    ]);
+    $refTimeout = new ReflectionProperty(S3Client::class, 'timeout');
+    $refTimeout->setAccessible(true);
+    $refRetries = new ReflectionProperty(S3Client::class, 'maxRetries');
+    $refRetries->setAccessible(true);
+    expect($refTimeout->getValue($client) === 15, 'timeout applied');
+    expect($refRetries->getValue($client) === 4, 'maxRetries applied');
+
+    $clamped = new S3Client([
+        'endpoint' => 'https://acc123.r2.cloudflarestorage.com',
+        'bucket' => 'ojs-bucket',
+        'accessKeyId' => 'AKIA_TEST',
+        'secretAccessKey' => 'SECRET_TEST',
+        'maxRetries' => 99,
+    ]);
+    expect($refRetries->getValue($clamped) === 5, 'maxRetries clamped to 5');
 });
 
 echo "\nResults: {$passed} passed, {$failed} failed.\n";

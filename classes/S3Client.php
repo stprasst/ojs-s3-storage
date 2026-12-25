@@ -69,6 +69,9 @@ class S3Client
     /** @var int total curl timeout per request; 0 = unlimited (streaming/multipart) */
     private int $timeout;
 
+    /** @var int maximum automatic retries for transient errors */
+    private int $maxRetries;
+
     /** @var bool verify TLS peer and hostname */
     private bool $verifySsl;
 
@@ -130,6 +133,7 @@ class S3Client
         $this->usePathStyle = (bool) ($config['usePathStyle'] ?? true);
         $this->prefix = isset($config['keyPrefix']) ? trim((string) $config['keyPrefix'], "/ \t\n\r") : '';
         $this->timeout = (int) ($config['timeout'] ?? 60);
+        $this->maxRetries = max(0, min(5, (int) ($config['maxRetries'] ?? self::MAX_RETRIES)));
         $this->verifySsl = (bool) ($config['verifySsl'] ?? true);
     }
 
@@ -672,7 +676,7 @@ class S3Client
             try {
                 return $this->sendOnce($method, $key, $query, $options, $bytesStreamed);
             } catch (S3Exception $e) {
-                $canRetry = $attempt < self::MAX_RETRIES
+                $canRetry = $attempt < $this->maxRetries
                     && $bytesStreamed === 0
                     && $this->isRetryableError($e);
 
