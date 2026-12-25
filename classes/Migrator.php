@@ -132,6 +132,8 @@ class Migrator
             ->limit(max(1, $limit))
             ->get(['file_id', 'path', 'mimetype']);
 
+        $localDirMissing = !is_dir($this->filesDirReal);
+
         foreach ($rows as $row) {
             $state[self::STATE_LAST_FILE_ID] = (int) $row->file_id;
             $path = (string) $row->path;
@@ -149,7 +151,7 @@ class Migrator
 
             $normKey = ltrim($path, '/');
 
-            if (is_file($localPath)) {
+            if (!$localDirMissing && is_file($localPath)) {
                 try {
                     $remote = null;
                     if ($this->remoteIndex !== null) {
@@ -226,11 +228,14 @@ class Migrator
                 }
             } else {
                 // No local copy: fine when it already lives in the bucket
+                $missingMsg = $localDirMissing
+                    ? 'local files_dir not found ("' . $this->filesDir . '") and missing in bucket'
+                    : 'missing both locally and in bucket';
                 if ($this->remoteIndex !== null) {
                     if (isset($this->remoteIndex[$normKey])) {
                         $state[self::STATE_IN_CLOUD]++;
                     } else {
-                        $this->recordError($state, (int) $row->file_id, $path, 'missing both locally and in bucket');
+                        $this->recordError($state, (int) $row->file_id, $path, $missingMsg);
                     }
                 } else {
                     try {
@@ -238,7 +243,7 @@ class Migrator
                         $state[self::STATE_IN_CLOUD]++;
                     } catch (S3Exception $e) {
                         if ($e->getStatus() === 404) {
-                            $this->recordError($state, (int) $row->file_id, $path, 'missing both locally and in bucket');
+                            $this->recordError($state, (int) $row->file_id, $path, $missingMsg);
                         } else {
                             $this->recordError($state, (int) $row->file_id, $path, $e->getMessage());
                         }

@@ -61,6 +61,9 @@ msgstr "Secret access key"
 msgid "plugins.generic.s3Storage.settings.secretAccessKey.saved"
 msgstr "Tersimpan — biarkan kosong untuk mempertahankan secret key lama."
 
+msgid "plugins.generic.s3Storage.settings.secretAccessKey.placeholder"
+msgstr "••••••••••••••••••••"
+
 msgid "plugins.generic.s3Storage.settings.keyPrefix"
 msgstr "Prefix key (opsional)"
 
