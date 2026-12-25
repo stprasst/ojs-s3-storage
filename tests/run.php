@@ -258,6 +258,10 @@ test('S3StorageMigrator::sanitizeCsvCell() & S3StorageAuditor::formatBytes() & C
     expect(is_file($root . '/tools/migrate.php'), 'tools/migrate.php exists');
     expect(is_file($root . '/tools/audit.php'), 'tools/audit.php exists');
     expect(is_file($root . '/tools/syncBuckets.php'), 'tools/syncBuckets.php exists');
+    expect(is_file($root . '/classes/tasks/MirrorRetryTask.inc.php'), 'MirrorRetryTask.inc.php exists');
+    expect(is_file($root . '/CHANGELOG.md'), 'CHANGELOG.md exists');
+    $schedXml = simplexml_load_file($root . '/scheduledTasks.xml');
+    expect($schedXml !== false && (string) $schedXml->task['class'] === 'plugins.generic.s3Storage.classes.tasks.MirrorRetryTask', 'scheduledTasks.xml valid');
 });
 
 test('S3MirrorAdapter (Flysystem v1) executes local FIRST, fails safe, and keeps bucket backup on delete by default', function () {

@@ -83,6 +83,8 @@ class S3StoragePlugin extends GenericPlugin
         if (!$this->getEnabled($mainContextId) && !$this->getEnabled(self::SITE_CONTEXT)) {
             return $success;
         }
+        // Register hourly scheduled task with AcronPlugin to auto-retry failed Active Backup items.
+        HookRegistry::register('AcronPlugin::parseCronTab', [$this, 'callbackParseCronTab']);
         $mode = $this->getStorageMode();
         if ($mode === self::MODE_OFFLOAD) {
             HookRegistry::register('File::adapter', [$this, 'callbackFileAdapter']);
@@ -442,6 +444,17 @@ class S3StoragePlugin extends GenericPlugin
     //
     // Hooks
     //
+
+    /**
+     * AcronPlugin::parseCronTab — register scheduledTasks.xml so OJS 3.3's
+     * AcronPlugin automatically retries failed Active Backup items once per hour.
+     */
+    public function callbackParseCronTab($hookName, $args)
+    {
+        $taskFilesPath =& $args[0];
+        $taskFilesPath[] = $this->getPluginPath() . '/scheduledTasks.xml';
+        return false;
+    }
 
     /**
      * File::adapter — in 'offload' mode replaces OJS 3.3's Local adapter with

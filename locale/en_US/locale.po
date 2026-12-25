@@ -396,3 +396,6 @@ msgstr "Clear all entries from the failed backup queue? Files remain on local di
 
 msgid "plugins.generic.s3Storage.mirror.cleared"
 msgstr "Failed backup queue cleared."
+
+msgid "plugins.generic.s3Storage.task.mirrorRetry.name"
+msgstr "S3 Object Storage Active Backup Auto-Retry"

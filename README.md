@@ -6,8 +6,9 @@
 [![Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(cURL%20only)-brightgreen.svg)](#requirements)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
-> **Branch `stable-3_3_0` (OJS 3.3.x / Flysystem v1 / PHP 7.4–8.5)**
-> Looking for **OJS 3.4.x+**? Switch to the [`main`](https://github.com/stprasst/ojs-s3-storage/tree/main) branch.
+> **Branch `stable-3_3_0` (OJS 3.3.x / Flysystem v1 / PHP 7.4–8.5)** — See [CHANGELOG.md](CHANGELOG.md) for release history.
+> Looking for **OJS 3.4.x**? Switch to [`main`](https://github.com/stprasst/ojs-s3-storage/tree/main).
+> Looking for **OJS 3.5.x**? Switch to [`stable-3_5_0`](https://github.com/stprasst/ojs-s3-storage/tree/stable-3_5_0).
 
 A **zero-dependency** generic site-wide plugin for **Open Journal Systems (OJS) 3.3.x** that stores submission files (manuscripts, review files, galleys, etc.) in any **S3-compatible object storage** — including **Amazon S3**, **Cloudflare R2**, **Wasabi**, **DigitalOcean Spaces**, **Backblaze B2**, and self-hosted **MinIO** — without modifying any OJS core files.
 
@@ -91,7 +92,7 @@ The following small directories remain local because OJS core reads them directl
 
 ### Option 1: Install via OJS Plugin Upload (Recommended)
 
-1. Download the **`s3Storage-v1.5.0-ojs33.tar.gz`** release archive from the **Releases** page.
+1. Download the **`s3Storage-v1.5.1-ojs33.tar.gz`** release archive from the **Releases** page.
 2. Log in to OJS as a **Site Administrator**.
 3. Go to **Administration → Site Settings → Plugins → Installed Plugins → Upload A New Plugin**.
 4. Upload the `.tar.gz` archive and confirm installation.
@@ -447,10 +448,10 @@ OJS's **Upload A New Plugin** installer requires a `.tar.gz` archive whose top-l
 To build an OJS-ready release archive:
 
 ```bash
-git archive --format=tar.gz --prefix=s3Storage/ -o s3Storage-v1.5.0-ojs33.tar.gz HEAD
+git archive --format=tar.gz --prefix=s3Storage/ -o s3Storage-v1.5.1-ojs33.tar.gz HEAD
 ```
 
-Attach `s3Storage-v1.5.0-ojs33.tar.gz` as a release asset on GitHub Releases *(pushing a `v*-ojs33` tag builds and publishes the `.tar.gz` and `.sha256` automatically via GitHub Actions; `.gitattributes` excludes `.github/` and `tests/` from the package)*.
+Attach `s3Storage-v1.5.1-ojs33.tar.gz` as a release asset on GitHub Releases *(pushing a `v*-ojs33` tag builds and publishes the `.tar.gz` and `.sha256` automatically via GitHub Actions; `.gitattributes` excludes `.github/` and `tests/` from the package)*.
 
 ---
 
@@ -461,6 +462,8 @@ s3Storage/
 ├── index.php                  # OJS 3.3 plugin entrypoint
 ├── S3StoragePlugin.inc.php    # Main site-wide GenericPlugin (hooks, settings, serving, encryption)
 ├── version.xml                # OJS plugin version descriptor (sitewide, lazy-load)
+├── scheduledTasks.xml         # Hourly AcronPlugin task descriptor for Active Backup auto-retry
+├── CHANGELOG.md               # Version release history & OJS branch compatibility matrix
 ├── classes/
 │   ├── S3Client.inc.php       # Dependency-free AWS SigV4 S3-compatible client (PHP 7.4–8.5)
 │   ├── S3Exception.inc.php    # Transport and S3 API error exception
@@ -468,6 +471,8 @@ s3Storage/
 │   ├── MirrorAdapter.inc.php  # Local-first write-through Flysystem v1 adapter (Active Backup / Mirror mode)
 │   ├── Migrator.inc.php       # Resumable batch migrator, verified local cleaner, and reverse restorer
 │   ├── StorageAuditor.inc.php # Bucket vs DB vs local disk health audit, CSV export, and orphan cleaner
+│   ├── tasks/
+│   │   └── MirrorRetryTask.inc.php # Hourly OJS 3.3 ScheduledTask auto-retrying failed Active Backup uploads
 │   └── form/
 │       └── SettingsForm.inc.php # Site-level configuration, CORS generator & validation form
 ├── tools/
