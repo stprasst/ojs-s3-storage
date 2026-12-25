@@ -256,14 +256,45 @@ class S3StoragePlugin extends GenericPlugin
      */
     public function callbackFileDownload($hookName, $args)
     {
-        $file = $args[0];
+        $firstArg = $args[0] ?? null;
         $filename =& $args[1];
-        $inline = (bool) $args[2];
+        $inline = (bool) ($args[2] ?? false);
         $client = $this->getClient();
         if ($client === null) {
             return false;
         }
-        $path = (string) $file->path;
+
+        // OJS 3.3 passes string $path as $args[0] (unlike OJS 3.4 which passes stdClass $file).
+        $fileId = 0;
+        $path = '';
+        $fileMime = '';
+        if (is_object($firstArg)) {
+            $fileId = (int) ($firstArg->id ?? $firstArg->file_id ?? 0);
+            $path = (string) ($firstArg->path ?? '');
+            $fileMime = (string) ($firstArg->mimetype ?? '');
+        } elseif (is_string($firstArg)) {
+            $path = $firstArg;
+        }
+
+        $path = ltrim(trim($path), '/');
+        if ($path === '') {
+            return false;
+        }
+
+        if ($fileId <= 0 || $fileMime === '') {
+            $row = Capsule::table('files')
+                ->where('path', $path)
+                ->first(['file_id', 'mimetype']);
+            if ($row) {
+                if ($fileId <= 0) {
+                    $fileId = (int) $row->file_id;
+                }
+                if ($fileMime === '' && !empty($row->mimetype)) {
+                    $fileMime = (string) $row->mimetype;
+                }
+            }
+        }
+
         try {
             $head = $client->headObject($path);
         } catch (S3Exception $e) {
@@ -273,8 +304,8 @@ class S3StoragePlugin extends GenericPlugin
 
         $settings = $this->loadSettings();
         $serveMode = (string) ($settings['serveMode'] ?: 'proxy');
-        $mimeType = preg_replace('/[\r\n\x00-\x1f]/', '', (string) ($file->mimetype ?: 'application/octet-stream'))
-            ?: 'application/octet-stream';
+        $rawMime = $fileMime !== '' ? $fileMime : (string) ($head['contentType'] ?? '');
+        $mimeType = preg_replace('/[\r\n\x00-\x1f]/', '', $rawMime) ?: 'application/octet-stream';
         $disposition = $this->buildContentDisposition((string) $filename, $inline);
 
         if ($serveMode === 'presigned') {
@@ -290,7 +321,7 @@ class S3StoragePlugin extends GenericPlugin
         if ($serveMode === 'redirect'
             && !empty($settings['publicBaseUrl'])
             && $this->isValidHttpUrl((string) $settings['publicBaseUrl'])
-            && $this->isPublishedGalleyFile((int) $file->id)) {
+            && $this->isPublishedGalleyFile($fileId)) {
             $baseUrl = preg_replace('/[\r\n\x00-\x1f]/', '', rtrim((string) $settings['publicBaseUrl'], '/'));
             $url = $baseUrl . '/' . $this->encodeKeyPath($client->getObjectKey($path));
             header('Location: ' . $url, true, 302);
@@ -300,7 +331,7 @@ class S3StoragePlugin extends GenericPlugin
         $totalSize = (int) $head['size'];
         $etag = preg_replace('/["\r\n\x00-\x1f]/', '', trim((string) ($head['etag'] ?? ''), '"')) ?: '';
         $lastModified = preg_replace('/[\r\n\x00-\x1f]/', '', (string) ($head['lastModified'] ?? ''));
-        $isPublicGalley = $this->isPublishedGalleyFile((int) $file->id);
+        $isPublicGalley = $this->isPublishedGalleyFile($fileId);
         $cacheControl = $this->buildProxyCacheControl($isPublicGalley);
 
         if ($etag !== '' && !empty($_SERVER['HTTP_IF_NONE_MATCH'])
@@ -704,6 +735,9 @@ class S3StoragePlugin extends GenericPlugin
 
     private function isPublishedGalleyFile(int $fileId): bool
     {
+        if ($fileId <= 0) {
+            return false;
+        }
         $published = defined('STATUS_PUBLISHED') ? STATUS_PUBLISHED : 3;
         $openMode = (string) (defined('PUBLISHING_MODE_OPEN') ? PUBLISHING_MODE_OPEN : 0);
         $proofStage = defined('SUBMISSION_FILE_PROOF') ? SUBMISSION_FILE_PROOF : 10;

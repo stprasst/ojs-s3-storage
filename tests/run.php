@@ -118,6 +118,34 @@ test('S3Client keyPrefix normalization, presignedGetUrl & SigV4', function () {
     expect((bool) preg_match('/X-Amz-Signature=[a-f0-9]{64}/', $url), '64-hex SHA256 signature');
 });
 
+test('S3Client rejects empty object keys on object-level operations', function () {
+    $client = new S3Client([
+        'endpoint' => 'https://acc123.r2.cloudflarestorage.com',
+        'region' => 'auto',
+        'bucket' => 'ojs-bucket',
+        'accessKeyId' => 'AKIA_TEST',
+        'secretAccessKey' => 'SECRET_TEST',
+    ]);
+    expect($client->objectExists('') === false, 'objectExists("") must return false');
+    expect($client->objectExists('///') === false, 'objectExists("///") must return false');
+    foreach (['', '/'] as $emptyKey) {
+        foreach ([
+            'presignedGetUrl' => fn () => $client->presignedGetUrl($emptyKey, 120),
+            'headObject' => fn () => $client->headObject($emptyKey),
+            'deleteObject' => fn () => $client->deleteObject($emptyKey),
+            'passthroughObject' => fn () => $client->passthroughObject($emptyKey),
+        ] as $method => $call) {
+            $threw = false;
+            try {
+                $call();
+            } catch (S3Exception $e) {
+                $threw = true;
+            }
+            expect($threw, "{$method}('{$emptyKey}') must throw S3Exception");
+        }
+    }
+});
+
 test('S3Client SSRF, cloud IMDS, CRLF, bucket & region validation', function () {
     $badEndpoints = [
         'file:///etc/passwd',

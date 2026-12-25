@@ -88,7 +88,7 @@ The following small directories remain local because OJS core reads them directl
 
 ### Option 1: Install via OJS Plugin Upload (Recommended)
 
-1. Download the **`s3Storage-v1.3.3-ojs33.tar.gz`** release archive from the **Releases** page.
+1. Download the **`s3Storage-v1.3.4-ojs33.tar.gz`** release archive from the **Releases** page.
 2. Log in to OJS as a **Site Administrator**.
 3. Go to **Administration → Site Settings → Plugins → Installed Plugins → Upload A New Plugin**.
 4. Upload the `.tar.gz` archive and confirm installation.

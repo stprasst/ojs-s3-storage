@@ -211,6 +211,9 @@ class S3Client
      */
     public function objectExists(string $key): bool
     {
+        if (ltrim($key, '/') === '') {
+            return false;
+        }
         try {
             $this->headObject($key);
             return true;
@@ -229,6 +232,7 @@ class S3Client
      */
     public function headObject(string $key, bool $useCache = true): array
     {
+        $this->requireObjectKey($key);
         $cacheKey = $this->applyPrefix($key);
         if ($useCache && isset($this->headCache[$cacheKey])) {
             return $this->headCache[$cacheKey];
@@ -260,6 +264,7 @@ class S3Client
      */
     public function putObject(string $key, $stream, ?int $size = null, ?string $contentType = null): string
     {
+        $this->requireObjectKey($key);
         $cacheKey = $this->applyPrefix($key);
         unset($this->headCache[$cacheKey]);
         $resolvedType = $contentType ?: 'application/octet-stream';
@@ -292,6 +297,7 @@ class S3Client
      */
     public function getObject(string $key, $targetStream): void
     {
+        $this->requireObjectKey($key);
         $this->send('GET', $key, [], [
             'writeCallback' => function ($ch, string $data) use ($targetStream): int {
                 $written = fwrite($targetStream, $data);
@@ -319,6 +325,7 @@ class S3Client
      */
     public function passthroughObject(string $key, ?string $rangeHeader = null): void
     {
+        $this->requireObjectKey($key);
         $options = [
             'writeCallback' => function ($ch, string $data): int {
                 echo $data;
@@ -338,6 +345,7 @@ class S3Client
      */
     public function deleteObject(string $key): void
     {
+        $this->requireObjectKey($key);
         unset($this->headCache[$this->applyPrefix($key)]);
         $this->send('DELETE', $key, []);
     }
@@ -399,6 +407,8 @@ class S3Client
      */
     public function copyObject(string $fromKey, string $toKey): void
     {
+        $this->requireObjectKey($fromKey);
+        $this->requireObjectKey($toKey);
         unset($this->headCache[$this->applyPrefix($toKey)]);
         $source = '/' . rawurlencode($this->bucket);
         foreach (explode('/', $this->applyPrefix($fromKey)) as $segment) {
@@ -477,6 +487,7 @@ class S3Client
      */
     public function presignedGetUrl(string $key, int $expires = 300, array $extraQuery = []): string
     {
+        $this->requireObjectKey($key);
         $amzDate = gmdate('Ymd\THis\Z');
         $dateShort = substr($amzDate, 0, 8);
         $scope = $dateShort . '/' . $this->region . '/s3/aws4_request';
@@ -522,6 +533,13 @@ class S3Client
             curl_close($this->curlHandle);
         }
         $this->curlHandle = null;
+    }
+
+    private function requireObjectKey(string $key): void
+    {
+        if (ltrim($key, '/') === '') {
+            throw new S3Exception(__CLASS__ . ': object key must not be empty.');
+        }
     }
 
     private function applyPrefix(string $key): string
