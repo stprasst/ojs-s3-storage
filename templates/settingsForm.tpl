@@ -73,6 +73,36 @@
 		padding-top: 12px;
 		border-top: 1px solid #e5e5e5;
 	{rdelim}
+	.s3StorageProgress {ldelim}
+		position: relative;
+		width: 100%;
+		height: 24px;
+		background: #eaeef2;
+		border: 1px solid #d0d7de;
+		border-radius: 3px;
+		overflow: hidden;
+		margin: 6px 0;
+	{rdelim}
+	.s3StorageProgressFill {ldelim}
+		position: absolute;
+		top: 0;
+		left: 0;
+		bottom: 0;
+		background: #006798;
+		opacity: 0.22;
+		transition: width 0.2s ease;
+	{rdelim}
+	.s3StorageProgressLabel {ldelim}
+		position: relative;
+		z-index: 1;
+		display: block;
+		line-height: 24px;
+		padding: 0 10px;
+		font-size: 12px;
+		font-weight: 600;
+		color: #222;
+		white-space: nowrap;
+	{rdelim}
 </style>
 
 <script>
@@ -623,11 +653,9 @@
 		{fbvFormArea id="s3StorageMigration" title="plugins.generic.s3Storage.migrate.title"}
 			<p>{translate key="plugins.generic.s3Storage.migrate.intro"}</p>
 			{fbvFormSection}
-				<div class="pkp_progress_meter">
-					<div class="pkp_progress_meter_inner" id="s3StorageProgressBar" style="width: {$migrateState.pct|escape}%;">
-						<div class="pkp_progress_meter_bar"></div>
-						<span class="pkp_progress_meter_status" id="s3StorageProgressLabel">{$migrateState.done|escape} / {$migrateState.total|escape} ({$migrateState.pct|escape}%)</span>
-					</div>
+				<div class="s3StorageProgress">
+					<div class="s3StorageProgressFill" id="s3StorageProgressBar" style="width: {$migrateState.pct|escape}%;"></div>
+					<span class="s3StorageProgressLabel" id="s3StorageProgressLabel">{$migrateState.done|escape} / {$migrateState.total|escape} ({$migrateState.pct|escape}%)</span>
 				</div>
 				<div id="s3StorageCounters">
 					{if $migrateState.lastFileId > 0}
@@ -655,11 +683,9 @@
 			<div class="s3StorageSubSection">
 				<strong>{translate key="plugins.generic.s3Storage.cleanLocal.title"}</strong>
 				<p class="description">{translate key="plugins.generic.s3Storage.cleanLocal.intro"}</p>
-				<div class="pkp_progress_meter">
-					<div class="pkp_progress_meter_inner" id="s3StorageCleanBar" style="width: {$cleanState.pct|escape}%;">
-						<div class="pkp_progress_meter_bar"></div>
-						<span class="pkp_progress_meter_status" id="s3StorageCleanLabel">{$cleanState.done|escape} / {$cleanState.total|escape} ({$cleanState.pct|escape}%)</span>
-					</div>
+				<div class="s3StorageProgress">
+					<div class="s3StorageProgressFill" id="s3StorageCleanBar" style="width: {$cleanState.pct|escape}%;"></div>
+					<span class="s3StorageProgressLabel" id="s3StorageCleanLabel">{$cleanState.done|escape} / {$cleanState.total|escape} ({$cleanState.pct|escape}%)</span>
 				</div>
 				<div id="s3StorageCleanCounters">
 					{if $cleanState.lastFileId > 0}
@@ -680,11 +706,9 @@
 			<div class="s3StorageSubSection">
 				<strong>{translate key="plugins.generic.s3Storage.restore.title"}</strong>
 				<p class="description">{translate key="plugins.generic.s3Storage.restore.intro"}</p>
-				<div class="pkp_progress_meter">
-					<div class="pkp_progress_meter_inner" id="s3StorageRestoreBar" style="width: {$restoreState.pct|escape}%;">
-						<div class="pkp_progress_meter_bar"></div>
-						<span class="pkp_progress_meter_status" id="s3StorageRestoreLabel">{$restoreState.done|escape} / {$restoreState.total|escape} ({$restoreState.pct|escape}%)</span>
-					</div>
+				<div class="s3StorageProgress">
+					<div class="s3StorageProgressFill" id="s3StorageRestoreBar" style="width: {$restoreState.pct|escape}%;"></div>
+					<span class="s3StorageProgressLabel" id="s3StorageRestoreLabel">{$restoreState.done|escape} / {$restoreState.total|escape} ({$restoreState.pct|escape}%)</span>
 				</div>
 				<div id="s3StorageRestoreCounters">
 					{if $restoreState.lastFileId > 0}
