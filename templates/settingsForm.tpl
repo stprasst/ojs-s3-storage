@@ -241,8 +241,8 @@
 						{translate key="plugins.generic.s3Storage.migrate.done"}
 					{/if}
 				</div>
-				<pre id="s3StorageErrors" style="{if !$migrateState.errors}display:none; {/if}font-size:11px; color:#a00;">{foreach from=$migrateState.errors item=err name=errLoop}{if $smarty.foreach.errLoop.index < 10}{$err|@implode:" — "|escape}
-{/if}{/foreach}</pre>
+				<pre id="s3StorageErrors" style="{if !$migrateState.errorLines}display:none; {/if}font-size:11px; color:#a00;">{foreach from=$migrateState.errorLines item=line}{$line|escape}
+{/foreach}</pre>
 				<button type="button" class="button" id="s3StorageMigrateBtn">{translate key="plugins.generic.s3Storage.migrate.start"}</button>
 				<button type="button" class="button" id="s3StorageMigrateResetBtn">{translate key="plugins.generic.s3Storage.migrate.reset"}</button>
 			{/fbvFormSection}
