@@ -176,7 +176,7 @@
 			{fbvFormSection}
 				{fbvElement type="text" id="s3StorageAccessKey" name="accessKeyId" value=$accessKeyId required="true" label="plugins.generic.s3Storage.settings.accessKeyId" maxlength="255" size=$fbvStyles.size.MEDIUM inline=true}
 				{if $hasSecretKey}
-					{fbvElement type="text" id="s3StorageSecretKey" name="secretAccessKey" value="" label="plugins.generic.s3Storage.settings.secretAccessKey" maxlength="255" size=$fbvStyles.size.MEDIUM inline=true password="true"}
+					{fbvElement type="text" id="s3StorageSecretKey" name="secretAccessKey" value="" placeholder="plugins.generic.s3Storage.settings.secretAccessKey.placeholder" label="plugins.generic.s3Storage.settings.secretAccessKey" maxlength="255" size=$fbvStyles.size.MEDIUM inline=true password="true"}
 					<p class="description">{translate key="plugins.generic.s3Storage.settings.secretAccessKey.saved"}</p>
 				{else}
 					{fbvElement type="text" id="s3StorageSecretKey" name="secretAccessKey" value="" required="true" label="plugins.generic.s3Storage.settings.secretAccessKey" maxlength="255" size=$fbvStyles.size.MEDIUM inline=true password="true"}
