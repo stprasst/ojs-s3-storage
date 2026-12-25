@@ -178,6 +178,14 @@ class S3StorageSettingsForm extends Form
         $pct = $total > 0 ? (int) round($done * 100 / $total) : 0;
         $hasSecretKey = !empty($this->plugin->getSetting(S3StoragePlugin::SITE_CONTEXT, 'secretAccessKey'));
 
+        $rawErrors = (array) ($state[S3StorageMigrator::STATE_ERRORS] ?? []);
+        $errorLines = [];
+        foreach (array_slice($rawErrors, 0, 10) as $err) {
+            $errorLines[] = is_array($err)
+                ? implode(' — ', array_map('strval', $err))
+                : (string) $err;
+        }
+
         $templateMgr->assign([
             'pluginName' => $this->plugin->getName(),
             'hasSecretKey' => $hasSecretKey,
@@ -200,8 +208,9 @@ class S3StorageSettingsForm extends Form
                 'inCloud' => (int) ($state[S3StorageMigrator::STATE_IN_CLOUD] ?? 0),
                 'localDeleted' => (int) ($state[S3StorageMigrator::STATE_LOCAL_DELETED] ?? 0),
                 'finished' => (bool) ($state[S3StorageMigrator::STATE_FINISHED] ?? false),
-                'errors' => (array) ($state[S3StorageMigrator::STATE_ERRORS] ?? []),
-                'errorCount' => (int) ($state[S3StorageMigrator::STATE_ERROR_COUNT] ?? count((array) ($state[S3StorageMigrator::STATE_ERRORS] ?? []))),
+                'errors' => $rawErrors,
+                'errorLines' => $errorLines,
+                'errorCount' => (int) ($state[S3StorageMigrator::STATE_ERROR_COUNT] ?? count($rawErrors)),
                 'total' => $total,
                 'remaining' => $remaining,
                 'done' => $done,
