@@ -62,7 +62,10 @@ class S3Adapter implements FilesystemAdapter
     public function directoryExists(string $path): bool
     {
         try {
-            return count($this->client->listKeys($this->normalizeDirPrefix($path), 1)) > 0;
+            foreach ($this->client->iterateKeys($this->normalizeDirPrefix($path), 1) as $_) {
+                return true;
+            }
+            return false;
         } catch (S3Exception $e) {
             return false;
         }
@@ -153,12 +156,18 @@ class S3Adapter implements FilesystemAdapter
             throw UnableToDeleteFile::atLocation($path, 'Refusing to delete the bucket root directory.');
         }
         try {
-            $keys = array_map(
-                fn (array $object): string => $object['key'],
-                $this->client->listKeys($prefix)
-            );
-            if (!empty($keys)) {
-                $this->client->deleteObjects($keys);
+            // Stream keys in DELETE_BATCH_SIZE chunks to keep memory O(1)
+            // even when deleting directories containing tens of thousands of objects.
+            $batch = [];
+            foreach ($this->client->iterateKeys($prefix) as $object) {
+                $batch[] = $object['key'];
+                if (count($batch) >= S3Client::DELETE_BATCH_SIZE) {
+                    $this->client->deleteObjects($batch);
+                    $batch = [];
+                }
+            }
+            if (!empty($batch)) {
+                $this->client->deleteObjects($batch);
             }
         } catch (S3Exception $e) {
             throw UnableToDeleteFile::atLocation($path, $e->getMessage());
@@ -244,7 +253,7 @@ class S3Adapter implements FilesystemAdapter
         $prefix = $this->normalizeDirPrefix($path);
         $seenDirs = [];
         try {
-            foreach ($this->client->listKeys($prefix) as $object) {
+            foreach ($this->client->iterateKeys($prefix) as $object) {
                 $key = $object['key'];
                 if (!$deep) {
                     $relative = $prefix !== '' && str_starts_with($key, $prefix)

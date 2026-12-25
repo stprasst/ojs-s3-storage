@@ -422,14 +422,15 @@ class S3Client
     }
 
     /**
-     * List object keys under a prefix.
+     * Stream object keys under a prefix as a Generator (O(1) memory across
+     * arbitrarily large buckets). Each yielded item includes the object's ETag
+     * (without quotes), size, and lastModified timestamp.
      *
-     * @return array<int, array{key:string,size:int,lastModified:string}>
-     *  Keys are returned relative to the configured key prefix.
+     * @return \Generator<int, array{key:string,size:int,etag:string,lastModified:string}>
      */
-    public function listKeys(string $prefix = '', int $maxKeys = 0): array
+    public function iterateKeys(string $prefix = '', int $maxKeys = 0): \Generator
     {
-        $results = [];
+        $yielded = 0;
         $continuationToken = '';
         // The bucket-level request path stays at the bucket root; the
         // key prefix scopes the listing through the query parameter.
@@ -442,7 +443,8 @@ class S3Client
             $effectivePrefix = $this->prefix . '/' . $cleanPrefix;
         }
         while (true) {
-            $query = ['list-type' => '2', 'max-keys' => (string) ($maxKeys > 0 && $maxKeys < 1000 ? $maxKeys : 1000)];
+            $remaining = $maxKeys > 0 ? max(1, $maxKeys - $yielded) : 1000;
+            $query = ['list-type' => '2', 'max-keys' => (string) min(1000, $remaining)];
             if ($effectivePrefix !== '') {
                 $query['prefix'] = $effectivePrefix;
             }
@@ -456,21 +458,37 @@ class S3Client
                 foreach ($blocks[1] as $block) {
                     $key = $this->stripPrefix($this->xmlValue($block, 'Key'));
                     if ($key !== '') {
-                        $results[] = [
+                        yield [
                             'key' => $key,
                             'size' => (int) $this->xmlValue($block, 'Size'),
+                            'etag' => trim($this->xmlValue($block, 'ETag'), '"'),
                             'lastModified' => $this->xmlValue($block, 'LastModified'),
                         ];
+                        $yielded++;
+                        if ($maxKeys > 0 && $yielded >= $maxKeys) {
+                            return;
+                        }
                     }
                 }
             }
             $isTruncated = strpos($xml, '<IsTruncated>true</IsTruncated>') !== false;
             $continuationToken = $this->xmlValue($xml, 'NextContinuationToken');
-            if (!$isTruncated || $continuationToken === '' || ($maxKeys > 0 && count($results) >= $maxKeys)) {
+            if (!$isTruncated || $continuationToken === '') {
                 break;
             }
         }
-        return $results;
+    }
+
+    /**
+     * List object keys under a prefix as an array.
+     * For very large listings, prefer iterateKeys() to keep memory usage O(1).
+     *
+     * @return array<int, array{key:string,size:int,etag:string,lastModified:string}>
+     *  Keys are returned relative to the configured key prefix.
+     */
+    public function listKeys(string $prefix = '', int $maxKeys = 0): array
+    {
+        return iterator_to_array($this->iterateKeys($prefix, $maxKeys), false);
     }
 
     /**

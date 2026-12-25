@@ -17,6 +17,7 @@
  *   --batch=N          Files per batch (default: plugin setting or 50, max 500)
  *   --delete-local     Delete verified local copies after upload (prompts for confirmation)
  *   --no-delete-local  Keep local copies even if enabled in plugin settings
+ *   --no-preindex      Skip ListObjectsV2 pre-index (use per-file HEAD instead)
  *   --yes              Skip interactive confirmation prompt for --delete-local
  *   --dry-run          Preview what would be uploaded/deleted without modifying anything
  *   --reset            Reset migration cursor to 0 before running
@@ -39,6 +40,7 @@ $opts = getopt('', [
     'batch::',
     'delete-local',
     'no-delete-local',
+    'no-preindex',
     'yes',
     'dry-run',
     'reset',
@@ -57,6 +59,7 @@ Options:
   --batch=N          Files per batch (default: plugin setting or 50, max 500)
   --delete-local     Delete verified local copies after upload (asks confirmation)
   --no-delete-local  Keep local copies even if enabled in plugin settings
+  --no-preindex      Skip ListObjectsV2 pre-index (use per-file HEAD instead)
   --yes              Skip confirmation prompt when deleting local files
   --dry-run          Simulate migration without uploading or deleting any files
   --reset            Reset saved migration progress before starting
@@ -141,6 +144,17 @@ if ($deleteLocal && !$dryRun && !isset($opts['yes'])) {
     if (strtolower($answer) !== 'yes') {
         echo "Aborted.\n";
         exit(0);
+    }
+}
+
+if (!isset($opts['no-preindex'])) {
+    $t0 = microtime(true);
+    echo "Pre-indexing remote bucket via ListObjectsV2... ";
+    try {
+        $indexed = $migrator->preIndexRemote();
+        echo sprintf("%d object(s) indexed in %.2fs.\n", $indexed, microtime(true) - $t0);
+    } catch (\Throwable $e) {
+        echo "skipped (" . $e->getMessage() . "), falling back to per-file HEAD.\n";
     }
 }
 

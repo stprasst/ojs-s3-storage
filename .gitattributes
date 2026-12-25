@@ -1,0 +1,5 @@
+# Exclude development/CI files when building OJS release archives via `git archive`
+.github export-ignore
+.gitignore export-ignore
+.gitattributes export-ignore
+tests export-ignore

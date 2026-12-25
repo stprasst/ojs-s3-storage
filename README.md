@@ -1,5 +1,6 @@
 # OJS S3 Object Storage Plugin (`s3Storage`)
 
+[![CI](https://github.com/stprasst/ojs-s3-storage/actions/workflows/ci.yml/badge.svg)](https://github.com/stprasst/ojs-s3-storage/actions/workflows/ci.yml)
 [![OJS Compatibility](https://img.shields.io/badge/OJS-3.4.x%2B-blue.svg)](https://pkp.sfu.ca/software/ojs/)
 [![PHP Version](https://img.shields.io/badge/PHP-%3E%3D%208.0-777BB4.svg)](https://www.php.net/)
 [![Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(cURL%20only)-brightgreen.svg)](#requirements)
@@ -41,12 +42,12 @@ A **zero-dependency** generic site-wide plugin for **Open Journal Systems (OJS) 
 - **Zero core modifications** — Uses official PKP hooks (`File::adapter`, `File::download`, `Decision::validate`, and `ArticleSearchIndex::submissionFileChanged`), keeping OJS upgrades safe.
 - **Zero external dependencies** — Includes a built-in AWS Signature Version 4 client (`S3Client`) written in pure PHP + `ext-curl` (no AWS SDK, no Composer install required).
 - **Editorial decision email attachments supported** — Automatically stages offloaded submission files just-in-time via `Decision::validate` when an editor attaches them to a decision email, then removes the temporary local copy at request shutdown.
-- **Three serving modes** — Choose between `proxy` (with **ETag/`304 Not Modified`** caching and **HTTP `Range` / `206 Partial Content`** streaming for fast PDF.js loading), **short-lived `presigned` URL redirect** (keeps bucket 100% private while offloading hosting bandwidth), or public `redirect` (strictly scoped to published open-access galleys).
-- **Resumable web & CLI migrator** — Migrate existing files via the Admin UI or `tools/migrate.php` (SSH/CLI for large journals) with **MD5 ETag integrity verification**, MIME-type preservation, `--dry-run`, and confirmation-guarded local cleanup.
+- **Three serving modes** — Choose between `proxy` (with **ETag/`304 Not Modified`**, **smart `Cache-Control`** (`public` for published open-access galleys, `private, no-store` for unpublished/review/subscription files), and **HTTP `Range` / `206 Partial Content`** streaming for fast PDF.js loading), **short-lived `presigned` URL redirect** (keeps bucket 100% private while offloading hosting bandwidth), or public `redirect` (strictly scoped to published open-access galleys).
+- **Resumable web & CLI migrator** — Migrate existing files via the Admin UI or `tools/migrate.php` (SSH/CLI with **`ListObjectsV2` pre-indexing** — 1,000 objects per call instead of per-file `HEAD`), **MD5 ETag integrity verification**, MIME-type preservation, `--dry-run`, and confirmation-guarded local cleanup.
 - **Optional full-text search indexing** — Disabled by default; toggleable in Settings to temporarily stream supported PDF/HTML/TXT files into `sys_get_temp_dir()`, run OJS's `SearchFileParser`, and delete the temp file immediately per file.
 - **Large file support** — Files ≥ 64 MB automatically use S3 Multipart Upload in 16 MB chunks, keeping PHP memory usage low.
-- **Hardened security** — Site-admin-only management, POST-enforced constant-time CSRF checks, AES-256-GCM encryption at rest for `secretAccessKey`, SSRF endpoint/protocol validation, path-traversal protection, bucket-root delete protection, and `X-Content-Type-Options: nosniff`.
-- **Performance & reliability optimized** — Persistent cURL Keep-Alive / TLS session reuse, automatic exponential backoff retry on transient `429`/`5xx`/network errors, per-request `HEAD` cache, and S3 batch `DeleteObjects` (up to 1,000 keys per request).
+- **Hardened security** — Site-admin-only management, POST-enforced constant-time CSRF checks, AES-256-GCM encryption at rest for `secretAccessKey`, SSRF/cloud-IMDS endpoint validation, path-traversal protection, bucket-root delete protection, and `X-Content-Type-Options: nosniff`.
+- **Performance & reliability optimized** — Persistent cURL Keep-Alive / TLS session reuse, automatic exponential backoff retry on transient `429`/`5xx`/network errors, per-request `HEAD` cache, **O(1)-memory streaming `iterateKeys()` generator**, and S3 batch `DeleteObjects` (up to 1,000 keys per request).
 - **Bilingual UI** — Full English (`en`) and Indonesian (`id`) translations included.
 
 ---
@@ -84,7 +85,7 @@ The following small directories remain local because OJS core reads them directl
 
 ### Option 1: Install via OJS Plugin Upload (Recommended)
 
-1. Download the `s3Storage-v1.2.1.tar.gz` release archive from the **Releases** page.
+1. Download the `s3Storage-v1.3.0.tar.gz` release archive from the **Releases** page.
 2. Log in to OJS as a **Site Administrator**.
 3. Go to **Administration → Site Settings → Plugins → Installed Plugins → Upload A New Plugin**.
 4. Upload the `.tar.gz` archive and confirm installation.
@@ -353,8 +354,9 @@ php plugins/generic/s3Storage/tools/migrate.php --dry-run
 # Migrate all files in batches of 100 (keeps local copies)
 php plugins/generic/s3Storage/tools/migrate.php --batch=100 --no-delete-local
 
-# Second pass: verify existing bucket objects (MD5/size) and delete local copies
-# (prompts interactively for "yes" confirmation unless --yes is passed)
+# Second pass: pre-indexes the bucket via ListObjectsV2 (1,000 keys/request),
+# verifies MD5/size in memory with zero per-file HEAD calls, and deletes local copies
+# (prompts interactively for "yes" confirmation unless --yes is passed; add --no-preindex to force per-file HEAD)
 php plugins/generic/s3Storage/tools/migrate.php --reset --batch=100 --delete-local
 ```
 
@@ -399,10 +401,10 @@ OJS's **Upload A New Plugin** installer requires a `.tar.gz` archive whose top-l
 To build an OJS-ready release archive:
 
 ```bash
-git archive --format=tar.gz --prefix=s3Storage/ -o s3Storage-v1.2.1.tar.gz HEAD
+git archive --format=tar.gz --prefix=s3Storage/ -o s3Storage-v1.3.0.tar.gz HEAD
 ```
 
-Attach `s3Storage-v1.2.1.tar.gz` as a release asset on GitHub Releases.
+Attach `s3Storage-v1.3.0.tar.gz` as a release asset on GitHub Releases *(pushing a `v*` tag also builds and publishes the `.tar.gz` and `.sha256` automatically via GitHub Actions; `.gitattributes` excludes `.github/` and `tests/` from the package)*.
 
 ---
 

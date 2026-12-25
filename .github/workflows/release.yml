@@ -1,0 +1,61 @@
+name: Release OJS Package
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish OJS Plugin Archive
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up PHP 8.3
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: curl, openssl, simplexml
+          tools: none
+
+      - name: PHP syntax check & unit tests
+        run: |
+          find . -name '*.php' -not -path './vendor/*' -print0 | xargs -0 -n1 php -l
+          php tests/run.php
+
+      - name: Build OJS-compatible .tar.gz archive
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          ARCHIVE="s3Storage-${TAG}.tar.gz"
+          git archive --format=tar.gz --prefix=s3Storage/ -o "${ARCHIVE}" "${TAG}"
+          echo "=== Archive contents ==="
+          tar -tzf "${ARCHIVE}"
+          tar -tzf "${ARCHIVE}" | grep -q '^s3Storage/version\.xml$'
+          if tar -tzf "${ARCHIVE}" | grep -qE '^s3Storage/(\.github|tests)/'; then
+            echo "ERROR: dev/CI files leaked into release archive!"
+            exit 1
+          fi
+          sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256"
+          echo "ARCHIVE=${ARCHIVE}" >> "$GITHUB_ENV"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${ARCHIVE}" "${ARCHIVE}.sha256" --clobber
+          else
+            gh release create "${TAG}" "${ARCHIVE}" "${ARCHIVE}.sha256" \
+              --title "s3Storage ${TAG} (OJS 3.4+)" \
+              --generate-notes
+          fi

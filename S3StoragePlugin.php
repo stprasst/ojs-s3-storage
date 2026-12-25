@@ -323,6 +323,8 @@ class S3StoragePlugin extends GenericPlugin
         $totalSize = (int) $head['size'];
         $etag = preg_replace('/["\r\n\x00-\x1f]/', '', trim((string) ($head['etag'] ?? ''), '"')) ?: '';
         $lastModified = preg_replace('/[\r\n\x00-\x1f]/', '', (string) ($head['lastModified'] ?? ''));
+        $isPublicGalley = $this->isPublishedGalleyFile((int) $file->id);
+        $cacheControl = $this->buildProxyCacheControl($isPublicGalley);
 
         // Handle conditional GET (If-None-Match -> 304 Not Modified) to avoid
         // downloading & streaming unchanged objects on repeat views.
@@ -333,7 +335,7 @@ class S3StoragePlugin extends GenericPlugin
             if ($lastModified !== '') {
                 header('Last-Modified: ' . $lastModified);
             }
-            header('Cache-Control: private');
+            header('Cache-Control: ' . $cacheControl);
             exit;
         }
 
@@ -389,8 +391,10 @@ class S3StoragePlugin extends GenericPlugin
         if ($lastModified !== '') {
             header('Last-Modified: ' . $lastModified);
         }
-        header('Cache-Control: private');
-        header('Pragma: public');
+        header('Cache-Control: ' . $cacheControl);
+        if ($isPublicGalley) {
+            header('Pragma: public');
+        }
         $client->passthroughObject($path, $rangeHeader);
         exit;
     }
@@ -810,6 +814,18 @@ class S3StoragePlugin extends GenericPlugin
                     ->orWhere('js.setting_value', '=', $openMode);
             })
             ->exists();
+    }
+
+    /**
+     * Choose smart Cache-Control header for proxy downloads: allow CDN/browser
+     * caching for published open-access galleys while keeping unpublished,
+     * review, and subscription-gated files strictly uncached by shared proxies.
+     */
+    private function buildProxyCacheControl(bool $isPublicGalley): string
+    {
+        return $isPublicGalley
+            ? 'public, max-age=3600, stale-while-revalidate=86400'
+            : 'private, no-store';
     }
 
     /**

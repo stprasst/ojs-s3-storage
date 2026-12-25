@@ -52,6 +52,9 @@ class Migrator
     /** @var bool simulate migration without writing to S3 or deleting local files */
     private bool $dryRun;
 
+    /** @var ?array<string, array{size:int,etag:string}> optional ListObjectsV2 pre-index */
+    private ?array $remoteIndex = null;
+
     public function __construct(S3Client $client, string $filesDir, bool $deleteLocal = false, bool $dryRun = false)
     {
         $this->client = $client;
@@ -60,6 +63,36 @@ class Migrator
         $this->filesDirReal = rtrim(str_replace('\\', '/', $resolved !== false ? $resolved : $this->filesDir), '/');
         $this->deleteLocal = $deleteLocal;
         $this->dryRun = $dryRun;
+    }
+
+    /**
+     * Pre-scan the bucket via ListObjectsV2 (1,000 keys per HTTP request) so
+     * processBatch() can check existence, size, and ETag in memory with zero
+     * per-file HEAD requests. Ideal for CLI runs, resumes, and delete passes.
+     *
+     * @return int number of remote objects indexed
+     */
+    public function preIndexRemote(string $prefix = ''): int
+    {
+        $index = [];
+        foreach ($this->client->iterateKeys($prefix) as $obj) {
+            $index[ltrim($obj['key'], '/')] = [
+                'size' => (int) $obj['size'],
+                'etag' => (string) ($obj['etag'] ?? ''),
+            ];
+        }
+        $this->remoteIndex = $index;
+        return count($index);
+    }
+
+    /**
+     * Supply or clear a pre-built remote object index.
+     *
+     * @param ?array<string, array{size:int,etag:string}> $index
+     */
+    public function setRemoteIndex(?array $index): void
+    {
+        $this->remoteIndex = $index;
     }
 
     /**
@@ -114,14 +147,20 @@ class Migrator
                 continue;
             }
 
+            $normKey = ltrim($path, '/');
+
             if (is_file($localPath)) {
                 try {
                     $remote = null;
-                    try {
-                        $remote = $this->client->headObject($path, false);
-                    } catch (S3Exception $e) {
-                        if ($e->getStatus() !== 404) {
-                            throw $e;
+                    if ($this->remoteIndex !== null) {
+                        $remote = $this->remoteIndex[$normKey] ?? null;
+                    } else {
+                        try {
+                            $remote = $this->client->headObject($path, false);
+                        } catch (S3Exception $e) {
+                            if ($e->getStatus() !== 404) {
+                                throw $e;
+                            }
                         }
                     }
                     $localSize = (int) filesize($localPath);
@@ -168,6 +207,9 @@ class Migrator
                                     throw new S3Exception('size mismatch after upload');
                                 }
                             }
+                            if ($this->remoteIndex !== null) {
+                                $this->remoteIndex[$normKey] = ['size' => $localSize, 'etag' => $etag];
+                            }
                             $state[self::STATE_UPLOADED]++;
                         }
                     } else {
@@ -184,14 +226,22 @@ class Migrator
                 }
             } else {
                 // No local copy: fine when it already lives in the bucket
-                try {
-                    $this->client->headObject($path, false);
-                    $state[self::STATE_IN_CLOUD]++;
-                } catch (S3Exception $e) {
-                    if ($e->getStatus() === 404) {
-                        $this->recordError($state, (int) $row->file_id, $path, 'missing both locally and in bucket');
+                if ($this->remoteIndex !== null) {
+                    if (isset($this->remoteIndex[$normKey])) {
+                        $state[self::STATE_IN_CLOUD]++;
                     } else {
-                        $this->recordError($state, (int) $row->file_id, $path, $e->getMessage());
+                        $this->recordError($state, (int) $row->file_id, $path, 'missing both locally and in bucket');
+                    }
+                } else {
+                    try {
+                        $this->client->headObject($path, false);
+                        $state[self::STATE_IN_CLOUD]++;
+                    } catch (S3Exception $e) {
+                        if ($e->getStatus() === 404) {
+                            $this->recordError($state, (int) $row->file_id, $path, 'missing both locally and in bucket');
+                        } else {
+                            $this->recordError($state, (int) $row->file_id, $path, $e->getMessage());
+                        }
                     }
                 }
             }
