@@ -19,9 +19,13 @@ ini_set('display_errors', '1');
 $root = dirname(__DIR__);
 require_once $root . '/classes/S3Exception.php';
 require_once $root . '/classes/S3Client.php';
+require_once $root . '/classes/Migrator.php';
+require_once $root . '/classes/StorageAuditor.php';
 
+use APP\plugins\generic\s3Storage\classes\Migrator;
 use APP\plugins\generic\s3Storage\classes\S3Client;
 use APP\plugins\generic\s3Storage\classes\S3Exception;
+use APP\plugins\generic\s3Storage\classes\StorageAuditor;
 
 $passed = 0;
 $failed = 0;
@@ -241,7 +245,62 @@ test('S3Client iterateKeys() streams pages as a Generator and extracts ETag', fu
     $client->pageCalls = 0;
     $all = $client->listKeys('');
     expect(count($all) === 2 && $client->pageCalls === 2, 'full iteration fetched both pages');
+    expect($all[1]['key'] === 'journals/1/b.pdf', 'page 2 key');
     expect($all[1]['etag'] === '098f6bcd4621d373cade4e832627b4f6', 'page 2 ETag extracted');
+});
+
+test('S3Client rejects empty object keys on object-level operations & copy source validation', function () {
+    $client = new S3Client([
+        'endpoint' => 'https://acc123.r2.cloudflarestorage.com',
+        'region' => 'auto',
+        'bucket' => 'ojs-bucket',
+        'accessKeyId' => 'AKIA_TEST',
+        'secretAccessKey' => 'SECRET_TEST',
+        'keyPrefix' => 'ojs',
+    ]);
+    expect($client->getEndpoint() === 'https://acc123.r2.cloudflarestorage.com', 'getEndpoint()');
+    expect($client->getBucket() === 'ojs-bucket', 'getBucket()');
+    expect($client->getKeyPrefix() === 'ojs', 'getKeyPrefix()');
+    expect($client->objectExists('') === false, 'objectExists("") returns false');
+    expect($client->objectExists('///') === false, 'objectExists("///") returns false');
+
+    foreach (['', '/'] as $emptyKey) {
+        foreach ([
+            'presignedGetUrl' => fn () => $client->presignedGetUrl($emptyKey, 120),
+            'headObject' => fn () => $client->headObject($emptyKey),
+            'deleteObject' => fn () => $client->deleteObject($emptyKey),
+            'passthroughObject' => fn () => $client->passthroughObject($emptyKey),
+            'copyObjectFromRawSource' => fn () => $client->copyObjectFromRawSource('src', $emptyKey, 'dst.pdf'),
+        ] as $method => $call) {
+            $threw = false;
+            try {
+                $call();
+            } catch (S3Exception $e) {
+                $threw = true;
+            }
+            expect($threw, "{$method}('{$emptyKey}') must throw S3Exception");
+        }
+    }
+});
+
+test('Migrator::sanitizeCsvCell() neutralizes OWASP CSV formula injection', function () {
+    expect(Migrator::sanitizeCsvCell('=cmd|"/c calc"!A0') === "'=cmd|\"/c calc\"!A0", 'leading = neutralized');
+    expect(Migrator::sanitizeCsvCell('+1+2') === "'+1+2", 'leading + neutralized');
+    expect(Migrator::sanitizeCsvCell('-2+3') === "'-2+3", 'leading - neutralized');
+    expect(Migrator::sanitizeCsvCell('@SUM(A1:A2)') === "'@SUM(A1:A2)", 'leading @ neutralized');
+    expect(Migrator::sanitizeCsvCell("\tformula") === "'\tformula", 'leading tab neutralized');
+    expect(Migrator::sanitizeCsvCell('journals/1/articles/5/paper.pdf') === 'journals/1/articles/5/paper.pdf', 'normal path untouched');
+});
+
+test('StorageAuditor::formatBytes() and CLI tools exist', function () use ($root) {
+    expect(StorageAuditor::formatBytes(0) === '0 B', '0 B');
+    expect(StorageAuditor::formatBytes(512) === '512 B', '512 B');
+    expect(StorageAuditor::formatBytes(2048) === '2.00 KB', '2.00 KB');
+    expect(StorageAuditor::formatBytes(1048576) === '1.00 MB', '1.00 MB');
+    expect(StorageAuditor::formatBytes(1073741824) === '1.00 GB', '1.00 GB');
+    expect(is_file($root . '/tools/migrate.php'), 'tools/migrate.php exists');
+    expect(is_file($root . '/tools/audit.php'), 'tools/audit.php exists');
+    expect(is_file($root . '/tools/syncBuckets.php'), 'tools/syncBuckets.php exists');
 });
 
 echo "\nResults: {$passed} passed, {$failed} failed.\n";

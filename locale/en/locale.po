@@ -192,3 +192,141 @@ msgstr "Invalid serving mode selected."
 
 msgid "plugins.generic.s3Storage.error.invalidPublicBaseUrl"
 msgstr "Public base URL must be a valid http:// or https:// URL."
+
+msgid "plugins.generic.s3Storage.cors.title"
+msgstr "CORS policy & browser self-test (required for PDF.js viewer)"
+
+msgid "plugins.generic.s3Storage.cors.description"
+msgstr "Presigned and redirect modes load PDFs cross-origin from your bucket. Add the JSON policy below to your bucket's CORS settings for origin:"
+
+msgid "plugins.generic.s3Storage.cors.copy"
+msgstr "Copy CORS JSON"
+
+msgid "plugins.generic.s3Storage.cors.copied"
+msgstr "Copied CORS JSON to clipboard."
+
+msgid "plugins.generic.s3Storage.cors.test"
+msgstr "Test CORS from browser"
+
+msgid "plugins.generic.s3Storage.cors.testing"
+msgstr "Testing cross-origin fetch from browser…"
+
+msgid "plugins.generic.s3Storage.cors.ok"
+msgstr "CORS OK: your bucket allows cross-origin GET/Range requests from this OJS site."
+
+msgid "plugins.generic.s3Storage.cors.blocked"
+msgstr "CORS blocked by browser: add the CORS policy JSON above to your bucket settings and test again."
+
+msgid "plugins.generic.s3Storage.cors.httpError"
+msgstr "CORS responded with an unexpected HTTP status"
+
+msgid "plugins.generic.s3Storage.migrate.pause"
+msgstr "Pause"
+
+msgid "plugins.generic.s3Storage.migrate.paused"
+msgstr "Paused at the last checkpoint. Click Start to resume."
+
+msgid "plugins.generic.s3Storage.migrate.exportErrors"
+msgstr "Download error report (CSV)"
+
+msgid "plugins.generic.s3Storage.migrate.unsavedHint"
+msgstr "You have unsaved changes above. Click Save before running migration so new settings take effect."
+
+msgid "plugins.generic.s3Storage.migrate.unsavedConfirm"
+msgstr "You have unsaved changes in the settings form. Server-side migration uses the last saved settings. Continue anyway?"
+
+msgid "plugins.generic.s3Storage.cleanLocal.title"
+msgstr "Verify & clean local copies"
+
+msgid "plugins.generic.s3Storage.cleanLocal.intro"
+msgstr "Verifies each remaining local file against the bucket (size + MD5 ETag) and deletes ONLY verified local duplicates — without re-uploading or resetting migration progress."
+
+msgid "plugins.generic.s3Storage.cleanLocal.start"
+msgstr "Verify & clean local copies"
+
+msgid "plugins.generic.s3Storage.cleanLocal.running"
+msgstr "Verifying and cleaning local copies…"
+
+msgid "plugins.generic.s3Storage.cleanLocal.done"
+msgstr "Local copy verification & cleanup finished."
+
+msgid "plugins.generic.s3Storage.cleanLocal.noLocal"
+msgstr "No local copy"
+
+msgid "plugins.generic.s3Storage.cleanLocal.skipped"
+msgstr "Skipped (unverified)"
+
+msgid "plugins.generic.s3Storage.cleanLocal.confirm"
+msgstr "This will verify every local copy in files_dir against your bucket (size + MD5 ETag) and permanently delete ONLY verified local duplicates. Continue?"
+
+msgid "plugins.generic.s3Storage.restore.title"
+msgstr "Restore from bucket to local disk (reverse migration)"
+
+msgid "plugins.generic.s3Storage.restore.intro"
+msgstr "Downloads files from the S3/R2 bucket back into local files_dir in resumable batches with size/MD5 verification. Useful for full backups or switching back to local disk."
+
+msgid "plugins.generic.s3Storage.restore.start"
+msgstr "Start restore"
+
+msgid "plugins.generic.s3Storage.restore.running"
+msgstr "Restoring files to local disk…"
+
+msgid "plugins.generic.s3Storage.restore.done"
+msgstr "Restore finished."
+
+msgid "plugins.generic.s3Storage.restore.downloaded"
+msgstr "Downloaded"
+
+msgid "plugins.generic.s3Storage.restore.alreadyLocal"
+msgstr "Already local"
+
+msgid "plugins.generic.s3Storage.restore.confirm"
+msgstr "Download objects from your bucket back into the server's local files_dir? Make sure the server has enough free disk space."
+
+msgid "plugins.generic.s3Storage.audit.title"
+msgstr "Storage health & orphan audit"
+
+msgid "plugins.generic.s3Storage.audit.intro"
+msgstr "Compares OJS's files table against your bucket and local files_dir to show storage usage, missing published files, and orphan objects in the bucket."
+
+msgid "plugins.generic.s3Storage.audit.run"
+msgstr "Run storage audit"
+
+msgid "plugins.generic.s3Storage.audit.running"
+msgstr "Auditing bucket, database, and local disk…"
+
+msgid "plugins.generic.s3Storage.audit.done"
+msgstr "Audit completed."
+
+msgid "plugins.generic.s3Storage.audit.dbTotal"
+msgstr "OJS database files"
+
+msgid "plugins.generic.s3Storage.audit.bucketTotal"
+msgstr "Objects in bucket"
+
+msgid "plugins.generic.s3Storage.audit.localTotal"
+msgstr "Files still on local disk"
+
+msgid "plugins.generic.s3Storage.audit.bothCopies"
+msgstr "Duplicated (local + bucket)"
+
+msgid "plugins.generic.s3Storage.audit.missingEverywhere"
+msgstr "Missing (local & bucket)"
+
+msgid "plugins.generic.s3Storage.audit.published"
+msgstr "Published"
+
+msgid "plugins.generic.s3Storage.audit.orphanObjects"
+msgstr "Orphan objects in bucket"
+
+msgid "plugins.generic.s3Storage.audit.deleteOrphans"
+msgstr "Delete orphan objects"
+
+msgid "plugins.generic.s3Storage.audit.deleteOrphansConfirm"
+msgstr "PERMANENTLY delete all orphan objects from the bucket (objects that exist in the bucket under this prefix but are not referenced in OJS's files table)? Make sure no other app shares this prefix."
+
+msgid "plugins.generic.s3Storage.audit.deletingOrphans"
+msgstr "Deleting orphan objects from bucket…"
+
+msgid "plugins.generic.s3Storage.audit.deletedOrphans"
+msgstr "Deleted orphan objects"

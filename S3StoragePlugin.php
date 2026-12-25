@@ -29,6 +29,7 @@ use APP\plugins\generic\s3Storage\classes\Migrator;
 use APP\plugins\generic\s3Storage\classes\S3Adapter;
 use APP\plugins\generic\s3Storage\classes\S3Client;
 use APP\plugins\generic\s3Storage\classes\S3Exception;
+use APP\plugins\generic\s3Storage\classes\StorageAuditor;
 use APP\template\TemplateManager;
 use Illuminate\Support\Facades\DB;
 use PKP\config\Config;
@@ -189,20 +190,7 @@ class S3StoragePlugin extends GenericPlugin
                     return new JSONMessage(false, __('plugins.generic.s3Storage.error.csrf'));
                 }
                 try {
-                    $secret = trim((string) $request->getUserVar('s3_secretAccessKey'));
-                    if ($secret === '') {
-                        $secret = (string) ($this->loadSettings()['secretAccessKey'] ?? '');
-                    }
-                    $client = new S3Client([
-                        'endpoint' => (string) $request->getUserVar('s3_endpoint'),
-                        'region' => (string) $request->getUserVar('s3_region'),
-                        'bucket' => (string) $request->getUserVar('s3_bucket'),
-                        'accessKeyId' => (string) $request->getUserVar('s3_accessKeyId'),
-                        'secretAccessKey' => $secret,
-                        'usePathStyle' => (bool) $request->getUserVar('s3_usePathStyle'),
-                        'keyPrefix' => (string) $request->getUserVar('s3_keyPrefix'),
-                        'verifySsl' => (bool) $request->getUserVar('s3_verifySsl'),
-                    ]);
+                    $client = $this->buildClientFromRequest($request);
                     $client->testConnection();
                     return new JSONMessage(true, [
                         'ok' => true,
@@ -214,6 +202,60 @@ class S3StoragePlugin extends GenericPlugin
                         'message' => __('plugins.generic.s3Storage.test.fail') . ' ' . $e->getMessage(),
                     ]);
                 }
+
+            case 'testCors':
+                if (!$this->checkManageCsrf($request)) {
+                    return new JSONMessage(false, __('plugins.generic.s3Storage.error.csrf'));
+                }
+                try {
+                    $client = $this->buildClientFromRequest($request);
+                    $probeKey = null;
+                    $targetKey = null;
+                    foreach ($client->iterateKeys('', 1) as $obj) {
+                        $targetKey = (string) $obj['key'];
+                        break;
+                    }
+                    if ($targetKey === null || $targetKey === '') {
+                        $probeKey = '.s3storage-cors-probe-' . bin2hex(random_bytes(8)) . '.txt';
+                        $stream = fopen('php://temp', 'r+b');
+                        fwrite($stream, 'ping');
+                        rewind($stream);
+                        try {
+                            $client->putObject($probeKey, $stream, 4, 'text/plain');
+                        } finally {
+                            if (is_resource($stream)) {
+                                fclose($stream);
+                            }
+                        }
+                        $targetKey = $probeKey;
+                    }
+                    $url = $client->presignedGetUrl($targetKey, 60);
+                    return new JSONMessage(true, [
+                        'ok' => true,
+                        'url' => $url,
+                        'probeKey' => $probeKey,
+                    ]);
+                } catch (S3Exception $e) {
+                    return new JSONMessage(true, [
+                        'ok' => false,
+                        'message' => $e->getMessage(),
+                    ]);
+                }
+
+            case 'cleanupCorsProbe':
+                if (!$this->checkManageCsrf($request)) {
+                    return new JSONMessage(false, __('plugins.generic.s3Storage.error.csrf'));
+                }
+                $probeKey = (string) $request->getUserVar('probeKey');
+                if (!preg_match('/^\.s3storage-cors-probe-[a-f0-9]{16}\.txt$/', $probeKey)) {
+                    return new JSONMessage(false, 'Invalid probe key.');
+                }
+                try {
+                    $client = $this->buildClientFromRequest($request);
+                    $client->deleteObject($probeKey);
+                } catch (S3Exception $ignored) {
+                }
+                return new JSONMessage(true, ['deleted' => true]);
 
             case 'migrateBatch':
                 if (!$this->checkManageCsrf($request)) {
@@ -230,6 +272,111 @@ class S3StoragePlugin extends GenericPlugin
                 }
                 $this->updateSetting(self::SITE_CONTEXT, 'migrationState', null, 'object');
                 return new JSONMessage(true, ['reset' => true]);
+
+            case 'cleanLocalBatch':
+                if (!$this->checkManageCsrf($request)) {
+                    return new JSONMessage(false, __('plugins.generic.s3Storage.error.csrf'));
+                }
+                if ($state = $this->runCleanLocalBatch()) {
+                    return new JSONMessage(true, $state);
+                }
+                return new JSONMessage(false, __('plugins.generic.s3Storage.error.storageNotConfigured'));
+
+            case 'cleanLocalReset':
+                if (!$this->checkManageCsrf($request)) {
+                    return new JSONMessage(false, __('plugins.generic.s3Storage.error.csrf'));
+                }
+                $this->updateSetting(self::SITE_CONTEXT, 'cleanLocalState', null, 'object');
+                return new JSONMessage(true, ['reset' => true]);
+
+            case 'restoreBatch':
+                if (!$this->checkManageCsrf($request)) {
+                    return new JSONMessage(false, __('plugins.generic.s3Storage.error.csrf'));
+                }
+                if ($state = $this->runRestoreBatch()) {
+                    return new JSONMessage(true, $state);
+                }
+                return new JSONMessage(false, __('plugins.generic.s3Storage.error.storageNotConfigured'));
+
+            case 'restoreReset':
+                if (!$this->checkManageCsrf($request)) {
+                    return new JSONMessage(false, __('plugins.generic.s3Storage.error.csrf'));
+                }
+                $this->updateSetting(self::SITE_CONTEXT, 'restoreState', null, 'object');
+                return new JSONMessage(true, ['reset' => true]);
+
+            case 'exportErrors':
+                if (!$this->checkManageCsrf($request)) {
+                    http_response_code(403);
+                    exit(__('plugins.generic.s3Storage.error.csrf'));
+                }
+                $client = $this->getClient();
+                if ($client === null) {
+                    http_response_code(400);
+                    exit(__('plugins.generic.s3Storage.error.storageNotConfigured'));
+                }
+                @set_time_limit(0);
+                $auditor = new StorageAuditor($client, (string) Config::getVar('files', 'files_dir'));
+                $state = $this->getSetting(self::SITE_CONTEXT, 'migrationState') ?: [];
+                $rows = $auditor->buildErrorReportRows($state);
+
+                while (ob_get_level() > 0) {
+                    ob_end_clean();
+                }
+                $filename = 's3storage-errors-' . gmdate('Ymd-His') . '.csv';
+                header('Content-Type: text/csv; charset=UTF-8');
+                header('Content-Disposition: attachment; filename="' . $filename . '"');
+                header('X-Content-Type-Options: nosniff');
+                header('Cache-Control: private, no-store');
+
+                $out = fopen('php://output', 'wb');
+                // UTF-8 BOM so Excel opens non-ASCII filenames cleanly
+                fwrite($out, "\xEF\xBB\xBF");
+                fputcsv($out, ['file_id', 'submission_id', 'file_stage', 'submission_status', 'path', 'reason']);
+                foreach ($rows as $row) {
+                    fputcsv($out, [
+                        (int) $row['file_id'],
+                        (int) $row['submission_id'],
+                        (int) $row['file_stage'],
+                        Migrator::sanitizeCsvCell((string) $row['submission_status']),
+                        Migrator::sanitizeCsvCell((string) $row['path']),
+                        Migrator::sanitizeCsvCell((string) $row['reason']),
+                    ]);
+                }
+                fclose($out);
+                exit;
+
+            case 'storageAudit':
+                if (!$this->checkManageCsrf($request)) {
+                    return new JSONMessage(false, __('plugins.generic.s3Storage.error.csrf'));
+                }
+                $client = $this->getClient();
+                if ($client === null) {
+                    return new JSONMessage(false, __('plugins.generic.s3Storage.error.storageNotConfigured'));
+                }
+                @set_time_limit(0);
+                try {
+                    $auditor = new StorageAuditor($client, (string) Config::getVar('files', 'files_dir'));
+                    return new JSONMessage(true, $auditor->audit(false));
+                } catch (S3Exception $e) {
+                    return new JSONMessage(false, $e->getMessage());
+                }
+
+            case 'deleteOrphans':
+                if (!$this->checkManageCsrf($request)) {
+                    return new JSONMessage(false, __('plugins.generic.s3Storage.error.csrf'));
+                }
+                $client = $this->getClient();
+                if ($client === null) {
+                    return new JSONMessage(false, __('plugins.generic.s3Storage.error.storageNotConfigured'));
+                }
+                @set_time_limit(0);
+                try {
+                    $auditor = new StorageAuditor($client, (string) Config::getVar('files', 'files_dir'));
+                    return new JSONMessage(true, $auditor->deleteOrphans(false));
+                } catch (S3Exception $e) {
+                    return new JSONMessage(false, $e->getMessage());
+                }
 
             case 'migrateStats':
                 if (!$this->checkManageCsrf($request)) {
@@ -285,7 +432,10 @@ class S3StoragePlugin extends GenericPlugin
         if ($client === null) {
             return Hook::CONTINUE;
         }
-        $path = (string) $file->path;
+        $path = ltrim(trim((string) ($file->path ?? '')), '/');
+        if ($path === '') {
+            return Hook::CONTINUE;
+        }
         try {
             // Reuses the per-request HEAD cache populated by PKPFileService::download()
             $head = $client->headObject($path);
@@ -757,6 +907,81 @@ class S3StoragePlugin extends GenericPlugin
         unset($state['batchProcessed']);
         $this->updateSetting(self::SITE_CONTEXT, 'migrationState', $state, 'object');
         return $state;
+    }
+
+    /**
+     * Process one batch of verified local-copy cleanup (without uploading).
+     */
+    public function runCleanLocalBatch(): ?array
+    {
+        $client = $this->getClient();
+        if ($client === null) {
+            return null;
+        }
+        $state = $this->getSetting(self::SITE_CONTEXT, 'cleanLocalState') ?: [];
+        $settings = $this->loadSettings();
+        $migrator = new Migrator($client, (string) Config::getVar('files', 'files_dir'), true);
+        $batch = max(1, min(SettingsForm::MAX_BATCH_SIZE, (int) ($settings['migrateBatchSize'] ?? 25)));
+        $state = $migrator->cleanLocalBatch($state, $batch);
+        unset($state['batchProcessed']);
+        $this->updateSetting(self::SITE_CONTEXT, 'cleanLocalState', $state, 'object');
+        return $state;
+    }
+
+    /**
+     * Process one reverse-migration (restore from S3/R2 to local files_dir) batch.
+     */
+    public function runRestoreBatch(): ?array
+    {
+        $client = $this->getClient();
+        if ($client === null) {
+            return null;
+        }
+        $state = $this->getSetting(self::SITE_CONTEXT, 'restoreState') ?: [];
+        $settings = $this->loadSettings();
+        $migrator = new Migrator($client, (string) Config::getVar('files', 'files_dir'), false);
+        $batch = max(1, min(SettingsForm::MAX_BATCH_SIZE, (int) ($settings['migrateBatchSize'] ?? 25)));
+        $state = $migrator->restoreBatch($state, $batch);
+        unset($state['batchProcessed']);
+        $this->updateSetting(self::SITE_CONTEXT, 'restoreState', $state, 'object');
+        return $state;
+    }
+
+    /**
+     * Build a ready-to-paste S3/Cloudflare R2 CORS Policy JSON for an OJS origin.
+     */
+    public static function buildCorsPolicyJson(string $origin): string
+    {
+        $policy = [[
+            'AllowedOrigins' => [$origin],
+            'AllowedMethods' => ['GET', 'HEAD'],
+            'AllowedHeaders' => ['Range', 'If-None-Match', 'If-Modified-Since', 'Content-Type'],
+            'ExposeHeaders' => ['Accept-Ranges', 'Content-Encoding', 'Content-Length', 'Content-Range', 'ETag'],
+            'MaxAgeSeconds' => 3600,
+        ]];
+        return (string) json_encode($policy, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+    }
+
+    /**
+     * Construct a temporary S3Client from form values posted to manage()
+     * (falling back to the stored encrypted secret when the form field is blank).
+     */
+    private function buildClientFromRequest($request): S3Client
+    {
+        $secret = trim((string) $request->getUserVar('s3_secretAccessKey'));
+        if ($secret === '') {
+            $secret = (string) ($this->loadSettings()['secretAccessKey'] ?? '');
+        }
+        return new S3Client([
+            'endpoint' => (string) $request->getUserVar('s3_endpoint'),
+            'region' => (string) $request->getUserVar('s3_region'),
+            'bucket' => (string) $request->getUserVar('s3_bucket'),
+            'accessKeyId' => (string) $request->getUserVar('s3_accessKeyId'),
+            'secretAccessKey' => $secret,
+            'usePathStyle' => (bool) $request->getUserVar('s3_usePathStyle'),
+            'keyPrefix' => (string) $request->getUserVar('s3_keyPrefix'),
+            'verifySsl' => (bool) $request->getUserVar('s3_verifySsl'),
+        ]);
     }
 
     //

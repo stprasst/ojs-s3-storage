@@ -220,6 +220,9 @@ class S3Client
      */
     public function objectExists(string $key): bool
     {
+        if (ltrim($key, '/') === '') {
+            return false;
+        }
         try {
             $this->headObject($key);
             return true;
@@ -238,6 +241,7 @@ class S3Client
      */
     public function headObject(string $key, bool $useCache = true): array
     {
+        $this->requireObjectKey($key);
         $cacheKey = $this->applyPrefix($key);
         if ($useCache && isset($this->headCache[$cacheKey])) {
             return $this->headCache[$cacheKey];
@@ -261,12 +265,28 @@ class S3Client
         return $this->applyPrefix($key);
     }
 
+    public function getEndpoint(): string
+    {
+        return $this->endpoint;
+    }
+
+    public function getBucket(): string
+    {
+        return $this->bucket;
+    }
+
+    public function getKeyPrefix(): string
+    {
+        return $this->prefix;
+    }
+
     /**
      * Upload an object from a readable stream. Uses the multipart API
      * for large files. Returns the object's ETag (without quotes).
      */
     public function putObject(string $key, $stream, ?int $size = null, ?string $contentType = null): string
     {
+        $this->requireObjectKey($key);
         $cacheKey = $this->applyPrefix($key);
         unset($this->headCache[$cacheKey]);
         $resolvedType = $contentType ?: 'application/octet-stream';
@@ -299,6 +319,7 @@ class S3Client
      */
     public function getObject(string $key, $targetStream): void
     {
+        $this->requireObjectKey($key);
         $this->send('GET', $key, [], [
             'writeCallback' => function ($ch, string $data) use ($targetStream): int {
                 $written = fwrite($targetStream, $data);
@@ -328,6 +349,7 @@ class S3Client
      */
     public function passthroughObject(string $key, ?string $rangeHeader = null): void
     {
+        $this->requireObjectKey($key);
         $options = [
             'writeCallback' => function ($ch, string $data): int {
                 echo $data;
@@ -347,6 +369,7 @@ class S3Client
      */
     public function deleteObject(string $key): void
     {
+        $this->requireObjectKey($key);
         unset($this->headCache[$this->applyPrefix($key)]);
         $this->send('DELETE', $key, []);
     }
@@ -407,13 +430,30 @@ class S3Client
     }
 
     /**
-     * Server-side copy of an object.
+     * Server-side copy of an object within the configured bucket.
      */
     public function copyObject(string $fromKey, string $toKey): void
     {
+        $this->requireObjectKey($fromKey);
+        $this->requireObjectKey($toKey);
+        $this->copyObjectFromRawSource($this->bucket, $this->applyPrefix($fromKey), $toKey);
+    }
+
+    /**
+     * Server-side copy from any bucket + raw object key on the same S3 endpoint
+     * into this client's configured bucket/prefix.
+     */
+    public function copyObjectFromRawSource(string $sourceBucket, string $rawSourceKey, string $toKey): void
+    {
+        $sourceBucket = trim($sourceBucket);
+        $rawSourceKey = ltrim($rawSourceKey, '/');
+        if ($sourceBucket === '' || $rawSourceKey === '') {
+            throw new S3Exception(__CLASS__ . ': copy source bucket and key must not be empty.');
+        }
+        $this->requireObjectKey($toKey);
         unset($this->headCache[$this->applyPrefix($toKey)]);
-        $source = '/' . rawurlencode($this->bucket);
-        foreach (explode('/', $this->applyPrefix($fromKey)) as $segment) {
+        $source = '/' . rawurlencode($sourceBucket);
+        foreach (explode('/', $rawSourceKey) as $segment) {
             $source .= '/' . rawurlencode($segment);
         }
         $this->send('PUT', $toKey, [], [
@@ -499,6 +539,7 @@ class S3Client
      */
     public function presignedGetUrl(string $key, int $expires = 300, array $extraQuery = []): string
     {
+        $this->requireObjectKey($key);
         $amzDate = gmdate('Ymd\THis\Z');
         $dateShort = substr($amzDate, 0, 8);
         $scope = $dateShort . '/' . $this->region . '/s3/aws4_request';
@@ -535,6 +576,13 @@ class S3Client
     //
     // Internals
     //
+
+    private function requireObjectKey(string $key): void
+    {
+        if (ltrim($key, '/') === '') {
+            throw new S3Exception(__CLASS__ . ': object key must not be empty.');
+        }
+    }
 
     private function applyPrefix(string $key): string
     {

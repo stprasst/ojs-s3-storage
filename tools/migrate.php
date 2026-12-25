@@ -7,22 +7,10 @@
  * Copyright (c) 2026 Stefanus Eko Prasetyo
  * Distributed under the GNU GPL v3. For full terms see the file LICENSE.
  *
- * @brief CLI migrator for moving existing OJS submission files into S3/R2
- *  without browser or web-server timeouts. Shares state with the web UI panel.
- *
- * Usage:
- *   php plugins/generic/s3Storage/tools/migrate.php [options]
- *
- * Options:
- *   --batch=N          Files per batch (default: plugin setting or 50, max 500)
- *   --delete-local     Delete verified local copies after upload (prompts for confirmation)
- *   --no-delete-local  Keep local copies even if enabled in plugin settings
- *   --no-preindex      Skip ListObjectsV2 pre-index (use per-file HEAD instead)
- *   --yes              Skip interactive confirmation prompt for --delete-local
- *   --dry-run          Preview what would be uploaded/deleted without modifying anything
- *   --reset            Reset migration cursor to 0 before running
- *   --status           Show current migration progress and exit
- *   --help             Show this help message
+ * @brief CLI migrator for OJS 3.4+:
+ *  - Default:     Upload local submission files -> S3/R2 bucket
+ *  - --clean-local: Verify & delete ONLY local copies already matching in bucket
+ *  - --restore:   Reverse migration (download from S3/R2 bucket -> local files_dir)
  */
 
 if (PHP_SAPI !== 'cli') {
@@ -40,6 +28,8 @@ $opts = getopt('', [
     'batch::',
     'delete-local',
     'no-delete-local',
+    'clean-local',
+    'restore',
     'no-preindex',
     'yes',
     'dry-run',
@@ -50,24 +40,36 @@ $opts = getopt('', [
 
 if (isset($opts['help'])) {
     echo <<<'HELP'
-OJS S3 Object Storage — CLI Migrator
+OJS S3 Object Storage — CLI Migrator / Restorer
 
 Usage:
   php plugins/generic/s3Storage/tools/migrate.php [options]
 
+Modes:
+  (default)          Upload existing local files_dir -> S3/R2 bucket
+  --clean-local      Verify local copies against bucket (size + MD5) and delete ONLY verified duplicates
+  --restore          Reverse migration: download objects from S3/R2 bucket -> local files_dir
+
 Options:
   --batch=N          Files per batch (default: plugin setting or 50, max 500)
-  --delete-local     Delete verified local copies after upload (asks confirmation)
-  --no-delete-local  Keep local copies even if enabled in plugin settings
+  --delete-local     (default mode) Delete verified local copies after upload (asks confirmation)
+  --no-delete-local  (default mode) Keep local copies even if enabled in plugin settings
   --no-preindex      Skip ListObjectsV2 pre-index (use per-file HEAD instead)
   --yes              Skip confirmation prompt when deleting local files
-  --dry-run          Simulate migration without uploading or deleting any files
-  --reset            Reset saved migration progress before starting
-  --status           Display current progress and exit
+  --dry-run          Simulate operation without uploading, downloading, or deleting any files
+  --reset            Reset saved checkpoint progress for the selected mode before starting
+  --status           Display current progress for the selected mode and exit
   --help             Show this help message
 
 HELP;
     exit(0);
+}
+
+$isRestore = isset($opts['restore']);
+$isCleanLocal = isset($opts['clean-local']);
+if ($isRestore && $isCleanLocal) {
+    fwrite(STDERR, "Error: --restore and --clean-local cannot be combined.\n");
+    exit(1);
 }
 
 chdir($ojsRoot);
@@ -80,7 +82,6 @@ use APP\plugins\generic\s3Storage\S3StoragePlugin;
 use PKP\config\Config;
 
 $plugin = new S3StoragePlugin();
-$plugin->register('generic', 'plugins/generic/s3Storage', S3StoragePlugin::SITE_CONTEXT);
 
 $client = $plugin->getClient();
 if ($client === null) {
@@ -92,12 +93,17 @@ $settings = $plugin->loadSettings();
 $filesDir = (string) Config::getVar('files', 'files_dir');
 $dryRun = isset($opts['dry-run']);
 
-$deleteLocal = (bool) ($settings['deleteLocalAfterUpload'] ?? false);
-if (isset($opts['delete-local'])) {
-    $deleteLocal = true;
-}
-if (isset($opts['no-delete-local'])) {
-    $deleteLocal = false;
+$mode = $isRestore ? 'restore' : ($isCleanLocal ? 'cleanLocal' : 'migrate');
+$stateKey = $isRestore ? 'restoreState' : ($isCleanLocal ? 'cleanLocalState' : 'migrationState');
+
+$deleteLocal = $isCleanLocal ? true : (bool) ($settings['deleteLocalAfterUpload'] ?? false);
+if ($mode === 'migrate') {
+    if (isset($opts['delete-local'])) {
+        $deleteLocal = true;
+    }
+    if (isset($opts['no-delete-local'])) {
+        $deleteLocal = false;
+    }
 }
 
 $batchSize = isset($opts['batch'])
@@ -106,12 +112,12 @@ $batchSize = isset($opts['batch'])
 
 if (isset($opts['reset'])) {
     if (!$dryRun) {
-        $plugin->updateSetting(S3StoragePlugin::SITE_CONTEXT, 'migrationState', null, 'object');
+        $plugin->updateSetting(S3StoragePlugin::SITE_CONTEXT, $stateKey, null, 'object');
     }
-    echo "Migration progress reset.\n";
+    echo "Progress reset for mode={$mode}.\n";
 }
 
-$state = $plugin->getSetting(S3StoragePlugin::SITE_CONTEXT, 'migrationState') ?: [];
+$state = $plugin->getSetting(S3StoragePlugin::SITE_CONTEXT, $stateKey) ?: [];
 if (isset($opts['reset']) && $dryRun) {
     $state = [];
 }
@@ -122,21 +128,31 @@ $progress = $migrator->getProgress($state);
 if (isset($opts['status'])) {
     $done = max(0, $progress['total'] - $progress['remaining']);
     $pct = $progress['total'] > 0 ? round($done * 100 / $progress['total'], 1) : 100.0;
+    echo "Mode:          {$mode}\n";
     echo "Progress:      {$done} / {$progress['total']} ({$pct}%)\n";
     echo "Last file_id:  " . (int) ($state[Migrator::STATE_LAST_FILE_ID] ?? 0) . "\n";
-    echo "Uploaded:      " . (int) ($state[Migrator::STATE_UPLOADED] ?? 0) . "\n";
-    echo "Already cloud: " . (int) ($state[Migrator::STATE_IN_CLOUD] ?? 0) . "\n";
-    echo "Local deleted: " . (int) ($state[Migrator::STATE_LOCAL_DELETED] ?? 0) . "\n";
+    if ($mode === 'restore') {
+        echo "Downloaded:    " . (int) ($state[Migrator::STATE_DOWNLOADED] ?? 0) . "\n";
+        echo "Already local: " . (int) ($state[Migrator::STATE_ALREADY_LOCAL] ?? 0) . "\n";
+    } elseif ($mode === 'cleanLocal') {
+        echo "Local deleted: " . (int) ($state[Migrator::STATE_LOCAL_DELETED] ?? 0) . "\n";
+        echo "No local copy: " . (int) ($state[Migrator::STATE_IN_CLOUD] ?? 0) . "\n";
+        echo "Skipped:       " . (int) ($state[Migrator::STATE_SKIPPED] ?? 0) . "\n";
+    } else {
+        echo "Uploaded:      " . (int) ($state[Migrator::STATE_UPLOADED] ?? 0) . "\n";
+        echo "Already cloud: " . (int) ($state[Migrator::STATE_IN_CLOUD] ?? 0) . "\n";
+        echo "Local deleted: " . (int) ($state[Migrator::STATE_LOCAL_DELETED] ?? 0) . "\n";
+    }
     echo "Errors:        " . (int) ($state[Migrator::STATE_ERROR_COUNT] ?? count((array) ($state[Migrator::STATE_ERRORS] ?? []))) . "\n";
     exit(0);
 }
 
 if ($progress['remaining'] === 0) {
-    echo "All {$progress['total']} files have already been processed. Use --reset to run again.\n";
+    echo "All {$progress['total']} files have already been processed for mode={$mode}. Use --reset to run again.\n";
     exit(0);
 }
 
-if ($deleteLocal && !$dryRun && !isset($opts['yes'])) {
+if (($mode === 'cleanLocal' || ($mode === 'migrate' && $deleteLocal)) && !$dryRun && !isset($opts['yes'])) {
     echo "WARNING: Verified local copies in \"{$filesDir}\" WILL BE PERMANENTLY DELETED.\n";
     echo "Make sure you have a verified backup first.\n";
     echo 'Type "yes" to proceed, or anything else to cancel: ';
@@ -158,11 +174,18 @@ if (!isset($opts['no-preindex'])) {
     }
 }
 
-echo ($dryRun ? '[DRY RUN] ' : '') . "Starting migration (batch={$batchSize}, deleteLocal=" . ($deleteLocal ? 'yes' : 'no') . ", remaining={$progress['remaining']}/{$progress['total']})...\n";
+echo ($dryRun ? '[DRY RUN] ' : '') . "Starting {$mode} (batch={$batchSize}, remaining={$progress['remaining']}/{$progress['total']})...\n";
 
 $started = microtime(true);
 while (true) {
-    $state = $migrator->processBatch($state, $batchSize);
+    if ($mode === 'restore') {
+        $state = $migrator->restoreBatch($state, $batchSize);
+    } elseif ($mode === 'cleanLocal') {
+        $state = $migrator->cleanLocalBatch($state, $batchSize);
+    } else {
+        $state = $migrator->processBatch($state, $batchSize);
+    }
+
     $p = $state['progress'] ?? $migrator->getProgress($state);
     $done = max(0, $p['total'] - $p['remaining']);
     $pct = $p['total'] > 0 ? round($done * 100 / $p['total'], 1) : 100.0;
@@ -170,19 +193,42 @@ while (true) {
 
     unset($state['batchProcessed']);
     if (!$dryRun) {
-        $plugin->updateSetting(S3StoragePlugin::SITE_CONTEXT, 'migrationState', $state, 'object');
+        $plugin->updateSetting(S3StoragePlugin::SITE_CONTEXT, $stateKey, $state, 'object');
     }
 
-    echo sprintf(
-        "\r  %d / %d (%.1f%%) | uploaded: %d | in-cloud: %d | deleted: %d | errors: %d   ",
-        $done,
-        $p['total'],
-        $pct,
-        (int) $state[Migrator::STATE_UPLOADED],
-        (int) $state[Migrator::STATE_IN_CLOUD],
-        (int) $state[Migrator::STATE_LOCAL_DELETED],
-        $errCount
-    );
+    if ($mode === 'restore') {
+        echo sprintf(
+            "\r  %d / %d (%.1f%%) | downloaded: %d | already-local: %d | errors: %d   ",
+            $done,
+            $p['total'],
+            $pct,
+            (int) $state[Migrator::STATE_DOWNLOADED],
+            (int) $state[Migrator::STATE_ALREADY_LOCAL],
+            $errCount
+        );
+    } elseif ($mode === 'cleanLocal') {
+        echo sprintf(
+            "\r  %d / %d (%.1f%%) | deleted: %d | no-local: %d | skipped: %d | errors: %d   ",
+            $done,
+            $p['total'],
+            $pct,
+            (int) $state[Migrator::STATE_LOCAL_DELETED],
+            (int) $state[Migrator::STATE_IN_CLOUD],
+            (int) $state[Migrator::STATE_SKIPPED],
+            $errCount
+        );
+    } else {
+        echo sprintf(
+            "\r  %d / %d (%.1f%%) | uploaded: %d | in-cloud: %d | deleted: %d | errors: %d   ",
+            $done,
+            $p['total'],
+            $pct,
+            (int) $state[Migrator::STATE_UPLOADED],
+            (int) $state[Migrator::STATE_IN_CLOUD],
+            (int) $state[Migrator::STATE_LOCAL_DELETED],
+            $errCount
+        );
+    }
 
     if (!empty($state[Migrator::STATE_FINISHED]) || $p['remaining'] === 0) {
         break;
