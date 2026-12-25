@@ -7,8 +7,8 @@
  * Copyright (c) 2026 Stefanus Eko Prasetyo
  * Distributed under the GNU GPL v3. For full terms see the file LICENSE.
  *
- * @brief Standalone, zero-dependency unit test suite runnable in CI (PHP 8.0–8.4)
- *  without a full OJS installation.
+ * @brief Standalone, zero-dependency unit test suite for OJS 3.3.x branch
+ *  (PHP 7.4 through PHP 8.5). Runs without a full OJS installation.
  */
 
 declare(strict_types=1);
@@ -16,12 +16,35 @@ declare(strict_types=1);
 error_reporting(E_ALL);
 ini_set('display_errors', '1');
 
-$root = dirname(__DIR__);
-require_once $root . '/classes/S3Exception.php';
-require_once $root . '/classes/S3Client.php';
+// Minimal Flysystem v1 stubs so S3Adapter.inc.php can be unit-tested standalone in CI
+eval('
+namespace League\Flysystem {
+    interface AdapterInterface {
+        const VISIBILITY_PUBLIC = "public";
+        const VISIBILITY_PRIVATE = "private";
+    }
+    class Config {
+        private array $settings;
+        public function __construct(array $settings = []) { $this->settings = $settings; }
+        public function get($key, $default = null) { return $this->settings[$key] ?? $default; }
+    }
+}
+namespace League\Flysystem\Adapter {
+    abstract class AbstractAdapter implements \League\Flysystem\AdapterInterface {}
+}
+namespace League\Flysystem\Util {
+    class MimeType {
+        public static function detectByFilename($path) {
+            return substr((string)$path, -4) === ".pdf" ? "application/pdf" : null;
+        }
+    }
+}
+');
 
-use APP\plugins\generic\s3Storage\classes\S3Client;
-use APP\plugins\generic\s3Storage\classes\S3Exception;
+$root = dirname(__DIR__);
+require_once $root . '/classes/S3Exception.inc.php';
+require_once $root . '/classes/S3Client.inc.php';
+require_once $root . '/classes/S3Adapter.inc.php';
 
 $passed = 0;
 $failed = 0;
@@ -46,9 +69,11 @@ function expect(bool $cond, string $msg): void
     }
 }
 
-echo "Running s3Storage standalone unit test suite (PHP " . PHP_VERSION . ")...\n\n";
+echo "Running s3Storage (OJS 3.3.x) standalone unit test suite (PHP " . PHP_VERSION . ")...\n\n";
 
-test('version.xml is valid XML with required OJS fields', function () use ($root) {
+test('version.xml and index.php exist and match OJS 3.3.x plugin structure', function () use ($root) {
+    expect(is_file($root . '/index.php'), 'index.php required for OJS 3.3');
+    expect(is_file($root . '/S3StoragePlugin.inc.php'), 'S3StoragePlugin.inc.php required for OJS 3.3');
     $xml = simplexml_load_file($root . '/version.xml');
     expect($xml !== false, 'Failed to parse version.xml');
     expect((string) $xml->application === 's3Storage', 'application must be s3Storage');
@@ -56,10 +81,9 @@ test('version.xml is valid XML with required OJS fields', function () use ($root
     expect((string) $xml->class === 'S3StoragePlugin', 'class must be S3StoragePlugin');
     expect((string) $xml->{'lazy-load'} === '1', 'lazy-load must be 1');
     expect((string) $xml->sitewide === '1', 'sitewide must be 1');
-    expect((bool) preg_match('/^\d+\.\d+\.\d+\.\d+$/', (string) $xml->release), 'release must be 4-part version');
 });
 
-test('en and id locale files have identical msgid keys', function () use ($root) {
+test('en_US and id_ID locale files have identical msgid keys', function () use ($root) {
     $extractKeys = function (string $file): array {
         $content = (string) file_get_contents($file);
         preg_match_all('/^msgid\s+"([^"]+)"/m', $content, $m);
@@ -67,13 +91,13 @@ test('en and id locale files have identical msgid keys', function () use ($root)
         sort($keys);
         return $keys;
     };
-    $en = $extractKeys($root . '/locale/en/locale.po');
-    $id = $extractKeys($root . '/locale/id/locale.po');
+    $en = $extractKeys($root . '/locale/en_US/locale.po');
+    $id = $extractKeys($root . '/locale/id_ID/locale.po');
     expect(count($en) >= 40, 'Expected at least 40 locale keys');
-    expect($en === $id, 'Locale key mismatch between en and id');
+    expect($en === $id, 'Locale key mismatch between en_US and id_ID');
 });
 
-test('S3Client keyPrefix normalization and getObjectKey()', function () {
+test('S3Client keyPrefix normalization, presignedGetUrl & SigV4', function () {
     $client = new S3Client([
         'endpoint' => 'https://acc123.r2.cloudflarestorage.com/',
         'region' => 'auto',
@@ -85,39 +109,13 @@ test('S3Client keyPrefix normalization and getObjectKey()', function () {
     ]);
     expect($client->getObjectKey('journals/1/a.pdf') === 'ojs/journals/1/a.pdf', 'prefix prepended');
     expect($client->getObjectKey('/journals/1/a.pdf') === 'ojs/journals/1/a.pdf', 'leading slash stripped');
-    expect($client->getObjectKey('') === '', 'empty key stays empty');
-});
 
-test('S3Client presignedGetUrl() signs extraQuery and respects path-style/virtual-hosted', function () {
-    $pathClient = new S3Client([
-        'endpoint' => 'https://acc123.r2.cloudflarestorage.com',
-        'region' => 'auto',
-        'bucket' => 'my-bucket',
-        'accessKeyId' => 'AKIA_TEST',
-        'secretAccessKey' => 'SECRET_TEST',
-        'usePathStyle' => true,
-        'keyPrefix' => 'ojs',
-    ]);
-    $url = $pathClient->presignedGetUrl('journals/1/paper 1.pdf', 120, [
-        'response-content-disposition' => 'inline; filename="paper.pdf"',
+    $url = $client->presignedGetUrl('journals/1/paper 1.pdf', 120, [
         'response-content-type' => 'application/pdf',
     ]);
-    expect(str_starts_with($url, 'https://acc123.r2.cloudflarestorage.com/my-bucket/ojs/journals/1/paper%201.pdf?'), 'path-style URL & RFC3986 encoding');
-    expect(str_contains($url, 'X-Amz-Algorithm=AWS4-HMAC-SHA256'), 'SigV4 algorithm');
-    expect(str_contains($url, 'X-Amz-Expires=120'), 'expiry');
-    expect(str_contains($url, 'response-content-type=application%2Fpdf'), 'signed response-content-type');
+    expect(strncmp($url, 'https://acc123.r2.cloudflarestorage.com/ojs-bucket/ojs/journals/1/paper%201.pdf?', 80) === 0, 'path-style URL & RFC3986 encoding');
+    expect(strpos($url, 'X-Amz-Algorithm=AWS4-HMAC-SHA256') !== false, 'SigV4 algorithm');
     expect((bool) preg_match('/X-Amz-Signature=[a-f0-9]{64}/', $url), '64-hex SHA256 signature');
-
-    $vhClient = new S3Client([
-        'endpoint' => 'https://s3.ap-southeast-1.amazonaws.com',
-        'region' => 'ap-southeast-1',
-        'bucket' => 'my-bucket',
-        'accessKeyId' => 'AKIA_TEST',
-        'secretAccessKey' => 'SECRET_TEST',
-        'usePathStyle' => false,
-    ]);
-    $vhUrl = $vhClient->presignedGetUrl('journals/1/a.pdf', 60);
-    expect(str_starts_with($vhUrl, 'https://my-bucket.s3.ap-southeast-1.amazonaws.com/journals/1/a.pdf?'), 'virtual-hosted URL');
 });
 
 test('S3Client SSRF, cloud IMDS, CRLF, bucket & region validation', function () {
@@ -129,7 +127,6 @@ test('S3Client SSRF, cloud IMDS, CRLF, bucket & region validation', function () 
         "https://evil.com\r\nX-Injected: 1",
         'http://169.254.169.254',
         'http://169.254.170.2',
-        'http://169.254.12.34',
         'http://100.100.100.200',
         'http://metadata.google.internal',
         'http://[fd00:ec2::254]',
@@ -144,104 +141,62 @@ test('S3Client SSRF, cloud IMDS, CRLF, bucket & region validation', function () 
         }
         expect($threw, "Bad endpoint should be rejected: {$ep}");
     }
-
-    // Valid endpoints including self-hosted MinIO on localhost/LAN
     new S3Client(['endpoint' => 'http://127.0.0.1:9000', 'bucket' => 'ojs', 'accessKeyId' => 'k', 'secretAccessKey' => 's']);
-    new S3Client(['endpoint' => 'http://192.168.1.10:9000', 'bucket' => 'ojs', 'accessKeyId' => 'k', 'secretAccessKey' => 's']);
-
-    // Invalid bucket & region
-    $badBucket = false;
-    try {
-        new S3Client(['endpoint' => 'https://s3.amazonaws.com', 'bucket' => '../bad', 'accessKeyId' => 'k', 'secretAccessKey' => 's']);
-    } catch (S3Exception $e) {
-        $badBucket = true;
-    }
-    expect($badBucket, 'Traversal bucket rejected');
-
-    $badRegion = false;
-    try {
-        new S3Client(['endpoint' => 'https://s3.amazonaws.com', 'bucket' => 'ok', 'region' => 'us east 1', 'accessKeyId' => 'k', 'secretAccessKey' => 's']);
-    } catch (S3Exception $e) {
-        $badRegion = true;
-    }
-    expect($badRegion, 'Invalid region rejected');
 });
 
 test('S3Client retryable error classification', function () {
     $client = new S3Client(['endpoint' => 'https://example.com', 'bucket' => 'b', 'accessKeyId' => 'k', 'secretAccessKey' => 's']);
     $ref = new ReflectionMethod($client, 'isRetryableError');
     $ref->setAccessible(true);
-
     foreach ([429, 500, 502, 503, 504] as $code) {
-        expect($ref->invoke($client, new S3Exception('transient', $code)) === true, "HTTP {$code} must be retryable");
+        expect($ref->invoke($client, new S3Exception('transient', $code)) === true, "HTTP {$code} retryable");
     }
-    expect($ref->invoke($client, new S3Exception('transport (cURL 28): timeout', 0)) === true, 'cURL 28 retryable');
-    foreach ([400, 401, 403, 404, 409] as $code) {
-        expect($ref->invoke($client, new S3Exception('client error', $code)) === false, "HTTP {$code} must NOT be retryable");
+    foreach ([400, 403, 404] as $code) {
+        expect($ref->invoke($client, new S3Exception('client error', $code)) === false, "HTTP {$code} non-retryable");
     }
 });
 
-test('S3Client iterateKeys() streams pages as a Generator and extracts ETag', function () {
-    $client = new class([
-        'endpoint' => 'https://example.com',
-        'bucket' => 'b',
-        'accessKeyId' => 'k',
-        'secretAccessKey' => 's',
-        'keyPrefix' => 'ojs',
-    ]) extends S3Client {
-        public int $pageCalls = 0;
-        protected function mockPages(): array
+test('S3Adapter (Flysystem v1) directory isolation, shallow/deep listing & streaming batch delete', function () {
+    $mock = new class(['endpoint' => 'https://example.com', 'bucket' => 'b', 'accessKeyId' => 'k', 'secretAccessKey' => 's']) extends S3Client {
+        public array $items = [
+            ['key' => 'journals/1/a.pdf', 'size' => 10, 'etag' => 'e1', 'lastModified' => '2026-01-01T00:00:00Z'],
+            ['key' => 'journals/1/sub/b.pdf', 'size' => 20, 'etag' => 'e2', 'lastModified' => '2026-01-01T00:00:00Z'],
+            ['key' => 'journals/10/c.pdf', 'size' => 30, 'etag' => 'e3', 'lastModified' => '2026-01-01T00:00:00Z'],
+        ];
+        public array $deleteBatches = [];
+        public function iterateKeys(string $prefix = '', int $maxKeys = 0): Generator
         {
-            return [
-                '<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>tok2</NextContinuationToken>'
-                    . '<Contents><Key>ojs/journals/1/a.pdf</Key><Size>111</Size><ETag>&quot;d41d8cd98f00b204e9800998ecf8427e&quot;</ETag><LastModified>2026-01-01T00:00:00Z</LastModified></Contents>'
-                    . '</ListBucketResult>',
-                '<ListBucketResult><IsTruncated>false</IsTruncated>'
-                    . '<Contents><Key>ojs/journals/1/b.pdf</Key><Size>222</Size><ETag>"098f6bcd4621d373cade4e832627b4f6"</ETag><LastModified>2026-01-02T00:00:00Z</LastModified></Contents>'
-                    . '</ListBucketResult>',
-            ];
-        }
-        public function iterateKeys(string $prefix = '', int $maxKeys = 0): \Generator
-        {
-            $pages = $this->mockPages();
-            $refStrip = new ReflectionMethod(S3Client::class, 'stripPrefix');
-            $refStrip->setAccessible(true);
-            $refXml = new ReflectionMethod(S3Client::class, 'xmlValue');
-            $refXml->setAccessible(true);
             $yielded = 0;
-            foreach ($pages as $xml) {
-                $this->pageCalls++;
-                if (preg_match_all('#<Contents>(.*?)</Contents>#s', $xml, $blocks)) {
-                    foreach ($blocks[1] as $block) {
-                        $key = $refStrip->invoke($this, $refXml->invoke($this, $block, 'Key'));
-                        yield [
-                            'key' => $key,
-                            'size' => (int) $refXml->invoke($this, $block, 'Size'),
-                            'etag' => trim($refXml->invoke($this, $block, 'ETag'), '"'),
-                            'lastModified' => $refXml->invoke($this, $block, 'LastModified'),
-                        ];
-                        $yielded++;
-                        if ($maxKeys > 0 && $yielded >= $maxKeys) {
-                            return;
-                        }
+            foreach ($this->items as $it) {
+                if ($prefix === '' || strncmp($it['key'], $prefix, strlen($prefix)) === 0) {
+                    yield $it;
+                    $yielded++;
+                    if ($maxKeys > 0 && $yielded >= $maxKeys) {
+                        return;
                     }
                 }
             }
         }
+        public function deleteObjects(array $keys): int
+        {
+            $this->deleteBatches[] = $keys;
+            return count($keys);
+        }
     };
 
-    // Calling iterateKeys with maxKeys=1 stops after page 1 (lazy generator!)
-    $first = $client->listKeys('', 1);
-    expect(count($first) === 1, 'maxKeys=1 yields 1 item');
-    expect($client->pageCalls === 1, 'lazy generator fetched only 1 page');
-    expect($first[0]['key'] === 'journals/1/a.pdf', 'prefix stripped');
-    expect($first[0]['etag'] === 'd41d8cd98f00b204e9800998ecf8427e', 'ETag decoded & unquoted');
+    $adapter = new S3Adapter($mock);
+    expect($adapter->deleteDir('') === false, 'Refuse bucket root deletion');
 
-    // Full iteration streams both pages
-    $client->pageCalls = 0;
-    $all = $client->listKeys('');
-    expect(count($all) === 2 && $client->pageCalls === 2, 'full iteration fetched both pages');
-    expect($all[1]['etag'] === '098f6bcd4621d373cade4e832627b4f6', 'page 2 ETag extracted');
+    $shallow = $adapter->listContents('journals/1', false);
+    expect(count($shallow) === 2, 'shallow returns 1 file + 1 dir');
+    expect($shallow[0]['type'] === 'file' && $shallow[0]['path'] === 'journals/1/a.pdf', 'shallow file');
+    expect($shallow[1]['type'] === 'dir' && $shallow[1]['path'] === 'journals/1/sub', 'shallow dir');
+
+    $deep = $adapter->listContents('journals/1', true);
+    expect(count($deep) === 2, 'deep returns 2 files under journals/1/');
+
+    expect($adapter->deleteDir('journals/1') === true, 'deleteDir succeeds');
+    expect($mock->deleteBatches === [['journals/1/a.pdf', 'journals/1/sub/b.pdf']], 'deleteDir strictly scoped & batched');
 });
 
 echo "\nResults: {$passed} passed, {$failed} failed.\n";

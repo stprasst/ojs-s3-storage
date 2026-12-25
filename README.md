@@ -1,12 +1,15 @@
 # OJS S3 Object Storage Plugin (`s3Storage`)
 
-[![CI](https://github.com/stprasst/ojs-s3-storage/actions/workflows/ci.yml/badge.svg)](https://github.com/stprasst/ojs-s3-storage/actions/workflows/ci.yml)
-[![OJS Compatibility](https://img.shields.io/badge/OJS-3.4.x%2B-blue.svg)](https://pkp.sfu.ca/software/ojs/)
-[![PHP Version](https://img.shields.io/badge/PHP-%3E%3D%208.0-777BB4.svg)](https://www.php.net/)
+[![CI (OJS 3.3)](https://github.com/stprasst/ojs-s3-storage/actions/workflows/ci.yml/badge.svg?branch=stable-3_3_0)](https://github.com/stprasst/ojs-s3-storage/actions/workflows/ci.yml?query=branch%3Astable-3_3_0)
+[![OJS Compatibility](https://img.shields.io/badge/OJS-3.3.x-blue.svg)](https://pkp.sfu.ca/software/ojs/)
+[![PHP Version](https://img.shields.io/badge/PHP-7.4%20--%208.5-777BB4.svg)](https://www.php.net/)
 [![Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(cURL%20only)-brightgreen.svg)](#requirements)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
-A **zero-dependency** generic site-wide plugin for **Open Journal Systems (OJS) 3.4.x+** that stores submission files (manuscripts, review files, galleys, etc.) in any **S3-compatible object storage** — including **Amazon S3**, **Cloudflare R2**, **Wasabi**, **DigitalOcean Spaces**, **Backblaze B2**, and self-hosted **MinIO** — without modifying any OJS core files.
+> **Branch `stable-3_3_0` (OJS 3.3.x / Flysystem v1 / PHP 7.4–8.5)**
+> Looking for **OJS 3.4.x+**? Switch to the [`main`](https://github.com/stprasst/ojs-s3-storage/tree/main) branch.
+
+A **zero-dependency** generic site-wide plugin for **Open Journal Systems (OJS) 3.3.x** that stores submission files (manuscripts, review files, galleys, etc.) in any **S3-compatible object storage** — including **Amazon S3**, **Cloudflare R2**, **Wasabi**, **DigitalOcean Spaces**, **Backblaze B2**, and self-hosted **MinIO** — without modifying any OJS core files.
 
 ---
 
@@ -39,9 +42,9 @@ A **zero-dependency** generic site-wide plugin for **Open Journal Systems (OJS) 
 ## Key Features
 
 - **Stop local disk growth** — All new files handled by `PKPFileService` go directly into your S3/R2 bucket.
-- **Zero core modifications** — Uses official PKP hooks (`File::adapter`, `File::download`, `Decision::validate`, and `ArticleSearchIndex::submissionFileChanged`), keeping OJS upgrades safe.
+- **Zero core modifications** — Uses official PKP hooks (`File::adapter`, `File::download`, `Mail::send`, and `ArticleSearchIndex::submissionFileChanged`), keeping OJS upgrades safe.
 - **Zero external dependencies** — Includes a built-in AWS Signature Version 4 client (`S3Client`) written in pure PHP + `ext-curl` (no AWS SDK, no Composer install required).
-- **Editorial decision email attachments supported** — Automatically stages offloaded submission files just-in-time via `Decision::validate` when an editor attaches them to a decision email, then removes the temporary local copy at request shutdown.
+- **Email attachments supported** — Automatically stages offloaded submission files just-in-time via `Mail::send` when attached to outgoing emails, then removes the temporary local copy at request shutdown.
 - **Three serving modes** — Choose between `proxy` (with **ETag/`304 Not Modified`**, **smart `Cache-Control`** (`public` for published open-access galleys, `private, no-store` for unpublished/review/subscription files), and **HTTP `Range` / `206 Partial Content`** streaming for fast PDF.js loading), **short-lived `presigned` URL redirect** (keeps bucket 100% private while offloading hosting bandwidth), or public `redirect` (strictly scoped to published open-access galleys).
 - **Resumable web & CLI migrator** — Migrate existing files via the Admin UI or `tools/migrate.php` (SSH/CLI with **`ListObjectsV2` pre-indexing** — 1,000 objects per call instead of per-file `HEAD`), **MD5 ETag integrity verification**, MIME-type preservation, `--dry-run`, and confirmation-guarded local cleanup.
 - **Optional full-text search indexing** — Disabled by default; toggleable in Settings to temporarily stream supported PDF/HTML/TXT files into `sys_get_temp_dir()`, run OJS's `SearchFileParser`, and delete the temp file immediately per file.
@@ -54,9 +57,9 @@ A **zero-dependency** generic site-wide plugin for **Open Journal Systems (OJS) 
 
 ## How It Works
 
-1. **Storage Adapter Swap (`File::adapter`)** — Replaces OJS's default `LocalFilesystemAdapter` with `S3Adapter` (League Flysystem v3). Existing database paths (`journals/1/articles/...`) map directly to S3 object keys (with an optional `keyPrefix`) — **no database schema changes**.
+1. **Storage Adapter Swap (`File::adapter`)** — Replaces OJS 3.3's default `Local` Flysystem v1 adapter with `S3Adapter` (`AbstractAdapter`). Existing database paths (`journals/1/articles/...`) map directly to S3 object keys (with an optional `keyPrefix`) — **no database schema changes**.
 2. **Download Serving (`File::download`)** — Runs *after* OJS enforces its own authentication and authorization checks, then serves the file via `proxy`, `presigned`, or `redirect`.
-3. **Editorial Decision Email Attachments (`Decision::validate`)** — When an editor attaches an offloaded submission file to a decision email, the plugin streams the object temporarily into `files_dir` right before OJS sends the email, then automatically deletes the temporary copy and prunes empty directories at request shutdown.
+3. **Outgoing Email Attachments (`Mail::send`)** — When an outgoing OJS email attaches an offloaded submission file from `files_dir`, the plugin streams the object temporarily into `files_dir` right before `Mail::send()` reads it, then automatically deletes the temporary copy and prunes empty directories at request shutdown.
 4. **Resumable Migration** — Iterates through the `files` table in batches, checks if each object already exists with a matching size, uploads missing files with their stored `mimetype`, verifies the uploaded size, and optionally prunes local copies and empty directories.
 
 ### What Intentionally Stays on Local Disk
@@ -71,8 +74,8 @@ The following small directories remain local because OJS core reads them directl
 
 ## Requirements
 
-- **OJS**: 3.4.x or newer (tested on OJS 3.4.0.10)
-- **PHP**: ≥ 8.0
+- **OJS**: 3.3.x (for OJS 3.4.x+, use the `main` branch)
+- **PHP**: 7.4 through 8.5
 - **PHP Extensions**: `ext-curl`, `ext-openssl` (recommended for AES-256-GCM secret encryption)
 - **Accurate server clock**: AWS SigV4 signatures require NTP-synced server time (typical tolerance: ±15 minutes)
 - **OJS `config.inc.php`**: Set a unique, non-default `[security] salt` value so `secretAccessKey` is encrypted at rest in `plugin_settings`
@@ -85,7 +88,7 @@ The following small directories remain local because OJS core reads them directl
 
 ### Option 1: Install via OJS Plugin Upload (Recommended)
 
-1. Download the `s3Storage-v1.3.0.tar.gz` release archive from the **Releases** page.
+1. Download the **`s3Storage-v1.3.0-ojs33.tar.gz`** release archive from the **Releases** page.
 2. Log in to OJS as a **Site Administrator**.
 3. Go to **Administration → Site Settings → Plugins → Installed Plugins → Upload A New Plugin**.
 4. Upload the `.tar.gz` archive and confirm installation.
@@ -95,7 +98,7 @@ The following small directories remain local because OJS core reads them directl
 
 ```bash
 cd /path/to/ojs/plugins/generic
-git clone https://github.com/stprasst/ojs-s3-storage.git s3Storage
+git clone -b stable-3_3_0 https://github.com/stprasst/ojs-s3-storage.git s3Storage
 ```
 
 Then register the plugin version in OJS:
@@ -401,10 +404,10 @@ OJS's **Upload A New Plugin** installer requires a `.tar.gz` archive whose top-l
 To build an OJS-ready release archive:
 
 ```bash
-git archive --format=tar.gz --prefix=s3Storage/ -o s3Storage-v1.3.0.tar.gz HEAD
+git archive --format=tar.gz --prefix=s3Storage/ -o s3Storage-v1.3.0-ojs33.tar.gz HEAD
 ```
 
-Attach `s3Storage-v1.3.0.tar.gz` as a release asset on GitHub Releases *(pushing a `v*` tag also builds and publishes the `.tar.gz` and `.sha256` automatically via GitHub Actions; `.gitattributes` excludes `.github/` and `tests/` from the package)*.
+Attach `s3Storage-v1.3.0-ojs33.tar.gz` as a release asset on GitHub Releases *(pushing a `v*-ojs33` tag builds and publishes the `.tar.gz` and `.sha256` automatically via GitHub Actions; `.gitattributes` excludes `.github/` and `tests/` from the package)*.
 
 ---
 
@@ -412,22 +415,23 @@ Attach `s3Storage-v1.3.0.tar.gz` as a release asset on GitHub Releases *(pushing
 
 ```text
 s3Storage/
-├── S3StoragePlugin.php        # Main site-wide GenericPlugin (hooks, settings, serving, encryption)
+├── index.php                  # OJS 3.3 plugin entrypoint
+├── S3StoragePlugin.inc.php    # Main site-wide GenericPlugin (hooks, settings, serving, encryption)
 ├── version.xml                # OJS plugin version descriptor (sitewide, lazy-load)
 ├── classes/
-│   ├── S3Client.php           # Dependency-free AWS SigV4 S3-compatible client (cURL + retry + batch delete)
-│   ├── S3Exception.php        # Transport and S3 API error exception
-│   ├── S3Adapter.php          # League Flysystem v3 FilesystemAdapter
-│   ├── Migrator.php           # Resumable batch local-to-bucket migrator (MD5 ETag verified)
+│   ├── S3Client.inc.php       # Dependency-free AWS SigV4 S3-compatible client (PHP 7.4–8.5)
+│   ├── S3Exception.inc.php    # Transport and S3 API error exception
+│   ├── S3Adapter.inc.php      # League Flysystem v1 AbstractAdapter
+│   ├── Migrator.inc.php       # Resumable batch local-to-bucket migrator (MD5 ETag + ListObjectsV2 pre-index)
 │   └── form/
-│       └── SettingsForm.php   # Site-level configuration & validation form
+│       └── SettingsForm.inc.php # Site-level configuration & validation form
 ├── tools/
 │   └── migrate.php            # CLI migrator for large journals (with --dry-run & delete confirmation)
 ├── templates/
 │   └── settingsForm.tpl       # Smarty FBV settings & migration UI
 ├── locale/
-│   ├── en/locale.po           # English localization
-│   └── id/locale.po           # Indonesian localization
+│   ├── en_US/locale.po        # English localization (OJS 3.3)
+│   └── id_ID/locale.po        # Indonesian localization (OJS 3.3)
 ├── LICENSE                    # GNU General Public License v3.0
 └── README.md                  # Documentation & provider guides
 ```

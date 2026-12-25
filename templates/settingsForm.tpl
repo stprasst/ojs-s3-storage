@@ -39,7 +39,7 @@
 
 		// Test connection against the values currently in the form.
 		$('#s3StorageTestBtn').on('click', function() {ldelim}
-			var url = '{url router=\PKP\core\PKPApplication::ROUTE_COMPONENT op="manage" category="generic" plugin=$pluginName verb="test"}';
+			var url = '{url router=$smarty.const.ROUTE_COMPONENT op="manage" category="generic" plugin=$pluginName verb="test"}';
 			var notify = $('#s3StorageTestResult');
 			notify.removeClass('isTranslatedContent').text('{translate|escape:"javascript" key="plugins.generic.s3Storage.test.running"}');
 			$.post(url, {ldelim}
@@ -74,7 +74,7 @@
 		{rdelim}
 
 		function s3MigrateLoop() {ldelim}
-			var url = '{url router=\PKP\core\PKPApplication::ROUTE_COMPONENT op="manage" category="generic" plugin=$pluginName verb="migrateBatch"}';
+			var url = '{url router=$smarty.const.ROUTE_COMPONENT op="manage" category="generic" plugin=$pluginName verb="migrateBatch"}';
 			var csrf = $('#s3StorageCsrf').val();
 			$.post(url, {ldelim} 'csrfToken': csrf {rdelim}, function(json) {ldelim}
 				if (!json || !json.status) {ldelim}
@@ -140,7 +140,7 @@
 			if (!window.confirm('{translate|escape:"javascript" key="plugins.generic.s3Storage.migrate.resetConfirm"}')) {ldelim}
 				return false;
 			{rdelim}
-			var url = '{url router=\PKP\core\PKPApplication::ROUTE_COMPONENT op="manage" category="generic" plugin=$pluginName verb="migrateReset"}';
+			var url = '{url router=$smarty.const.ROUTE_COMPONENT op="manage" category="generic" plugin=$pluginName verb="migrateReset"}';
 			$.post(url, {ldelim} 'csrfToken': $('#s3StorageCsrf').val() {rdelim}, function() {ldelim}
 				$('#s3StorageProgressBar').css('width', '0%');
 				$('#s3StorageProgressLabel').text('0 / {$migrateState.total|escape:"javascript"} (0%)');
@@ -153,7 +153,7 @@
 	{rdelim});
 </script>
 
-<form class="pkp_form" id="s3StorageSettingsForm" method="post" action="{url router=\PKP\core\PKPApplication::ROUTE_COMPONENT op="manage" category="generic" plugin=$pluginName verb="settings" save=true}">
+<form class="pkp_form" id="s3StorageSettingsForm" method="post" action="{url router=$smarty.const.ROUTE_COMPONENT op="manage" category="generic" plugin=$pluginName verb="settings" save=true}">
 	<div id="s3StorageSettings">
 		<input type="hidden" name="csrfToken" id="s3StorageCsrf" value="{csrf type="raw"}" />
 

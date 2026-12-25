@@ -1,30 +1,25 @@
 <?php
 
 /**
- * @file plugins/generic/s3Storage/classes/form/SettingsForm.php
+ * @file plugins/generic/s3Storage/classes/form/SettingsForm.inc.php
  *
  * Copyright (c) 2026 Stefanus Eko Prasetyo
  * Distributed under the GNU GPL v3. For full terms see the file LICENSE.
  *
- * @class SettingsForm
+ * @class S3StorageSettingsForm
  *
  * @ingroup plugins_generic_s3Storage
  *
- * @brief Site-level configuration form for the s3Storage plugin.
+ * @brief Site-level configuration form for the s3Storage plugin (OJS 3.3.x, PHP 7.4-8.5).
  */
 
-namespace APP\plugins\generic\s3Storage\classes\form;
+use Illuminate\Database\Capsule\Manager as Capsule;
 
-use APP\plugins\generic\s3Storage\classes\Migrator;
-use APP\plugins\generic\s3Storage\classes\S3Client;
-use APP\plugins\generic\s3Storage\S3StoragePlugin;
-use Illuminate\Support\Facades\DB;
-use PKP\form\Form;
-use PKP\form\validation\FormValidatorCSRF;
-use PKP\form\validation\FormValidatorCustom;
-use PKP\form\validation\FormValidatorPost;
+import('lib.pkp.classes.form.Form');
+require_once dirname(__DIR__) . '/Migrator.inc.php';
+require_once dirname(__DIR__) . '/S3Client.inc.php';
 
-class SettingsForm extends Form
+class S3StorageSettingsForm extends Form
 {
     /** @var array<int, string> supported serving modes */
     public const ALLOWED_SERVE_MODES = ['proxy', 'presigned', 'redirect'];
@@ -32,7 +27,7 @@ class SettingsForm extends Form
     /** upper bound for files per migration batch */
     public const MAX_BATCH_SIZE = 500;
 
-    /** @var array config var name => setting type (see Plugin::updateSetting) */
+    /** @var array config var name => setting type */
     public const CONFIG_VARS = [
         'endpoint' => 'string',
         'region' => 'string',
@@ -146,13 +141,11 @@ class SettingsForm extends Form
         $this->_data = [];
         foreach (array_keys(self::CONFIG_VARS) as $name) {
             if ($name === 'secretAccessKey') {
-                // Never echo the stored secret back into the HTML form.
                 $this->_data[$name] = '';
                 continue;
             }
             $this->_data[$name] = $this->plugin->getSetting(S3StoragePlugin::SITE_CONTEXT, $name);
         }
-        // defaults for a fresh installation
         $this->_data['region'] ??= 'auto';
         $this->_data['usePathStyle'] ??= true;
         $this->_data['serveMode'] ??= 'proxy';
@@ -174,11 +167,11 @@ class SettingsForm extends Form
      */
     public function fetch($request, $template = null, $display = false)
     {
-        $templateMgr = \APP\template\TemplateManager::getManager($request);
+        $templateMgr = TemplateManager::getManager($request);
         $state = $this->plugin->getSetting(S3StoragePlugin::SITE_CONTEXT, 'migrationState') ?: [];
-        $lastFileId = (int) ($state[Migrator::STATE_LAST_FILE_ID] ?? 0);
-        $total = (int) DB::table('files')->count();
-        $remaining = (int) DB::table('files')
+        $lastFileId = (int) ($state[S3StorageMigrator::STATE_LAST_FILE_ID] ?? 0);
+        $total = (int) Capsule::table('files')->count();
+        $remaining = (int) Capsule::table('files')
             ->where('file_id', '>', $lastFileId)
             ->count();
         $done = max(0, $total - $remaining);
@@ -203,12 +196,12 @@ class SettingsForm extends Form
             ],
             'migrateState' => [
                 'lastFileId' => $lastFileId,
-                'uploaded' => (int) ($state[Migrator::STATE_UPLOADED] ?? 0),
-                'inCloud' => (int) ($state[Migrator::STATE_IN_CLOUD] ?? 0),
-                'localDeleted' => (int) ($state[Migrator::STATE_LOCAL_DELETED] ?? 0),
-                'finished' => (bool) ($state[Migrator::STATE_FINISHED] ?? false),
-                'errors' => (array) ($state[Migrator::STATE_ERRORS] ?? []),
-                'errorCount' => (int) ($state[Migrator::STATE_ERROR_COUNT] ?? count((array) ($state[Migrator::STATE_ERRORS] ?? []))),
+                'uploaded' => (int) ($state[S3StorageMigrator::STATE_UPLOADED] ?? 0),
+                'inCloud' => (int) ($state[S3StorageMigrator::STATE_IN_CLOUD] ?? 0),
+                'localDeleted' => (int) ($state[S3StorageMigrator::STATE_LOCAL_DELETED] ?? 0),
+                'finished' => (bool) ($state[S3StorageMigrator::STATE_FINISHED] ?? false),
+                'errors' => (array) ($state[S3StorageMigrator::STATE_ERRORS] ?? []),
+                'errorCount' => (int) ($state[S3StorageMigrator::STATE_ERROR_COUNT] ?? count((array) ($state[S3StorageMigrator::STATE_ERRORS] ?? []))),
                 'total' => $total,
                 'remaining' => $remaining,
                 'done' => $done,
@@ -239,8 +232,6 @@ class SettingsForm extends Form
 
             if ($name === 'secretAccessKey') {
                 if ($value === '') {
-                    // Keep the existing secret when left blank on edit, and
-                    // transparently upgrade legacy plaintext secrets to encrypted form.
                     $rawExisting = (string) $this->plugin->getSetting(S3StoragePlugin::SITE_CONTEXT, 'secretAccessKey');
                     if ($rawExisting === '') {
                         continue;

@@ -1,7 +1,7 @@
 <?php
 
 /**
- * @file plugins/generic/s3Storage/classes/S3Client.php
+ * @file plugins/generic/s3Storage/classes/S3Client.inc.php
  *
  * Copyright (c) 2026 Stefanus Eko Prasetyo
  * Distributed under the GNU GPL v3. For full terms see the file LICENSE.
@@ -11,13 +11,13 @@
  * @ingroup plugins_generic_s3Storage
  *
  * @brief Minimal, dependency-free S3-compatible storage client speaking
- *  AWS Signature Version 4. Targets Cloudflare R2 primarily, works with
- *  any S3-compatible API (AWS S3, Wasabi, DigitalOcean Spaces, MinIO, ...).
+ *  AWS Signature Version 4. Works with AWS S3, Cloudflare R2, Wasabi,
+ *  DigitalOcean Spaces, Backblaze B2, MinIO, etc.
  *
- *  Requires only PHP >= 8.0 with ext-curl. No SDK, no compiled extensions.
+ *  Compatible with PHP 7.4 through PHP 8.5 with ext-curl.
  */
 
-namespace APP\plugins\generic\s3Storage\classes;
+require_once __DIR__ . '/S3Exception.inc.php';
 
 class S3Client
 {
@@ -75,7 +75,7 @@ class S3Client
     /** @var array<string, array{size:int,etag:string,lastModified:string,contentType:string}> per-request HEAD cache */
     private array $headCache = [];
 
-    /** @var mixed reusable cURL handle for HTTP keep-alive & TLS session reuse */
+    /** @var resource|CurlHandle|null reusable cURL handle for HTTP keep-alive & TLS session reuse */
     private $curlHandle = null;
 
     /**
@@ -135,10 +135,7 @@ class S3Client
 
     public function __destruct()
     {
-        if ($this->curlHandle !== null) {
-            @curl_close($this->curlHandle);
-            $this->curlHandle = null;
-        }
+        $this->closeCurlHandle();
     }
 
     /**
@@ -164,10 +161,9 @@ class S3Client
         if (in_array($h, $blockedHosts, true)) {
             return true;
         }
-        // Reject link-local IPv4 (169.254.0.0/16) and IPv4-mapped IPv6 equivalents
-        $v4 = str_starts_with($h, '::ffff:') ? substr($h, 7) : $h;
+        $v4 = (strncmp($h, '::ffff:', 7) === 0) ? substr($h, 7) : $h;
         if (filter_var($v4, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false
-            && str_starts_with($v4, '169.254.')) {
+            && strncmp($v4, '169.254.', 8) === 0) {
             return true;
         }
         return false;
@@ -178,9 +174,6 @@ class S3Client
      */
     public function testConnection(): bool
     {
-        // HEAD on the bucket root; a 403 would mean bad credentials,
-        // a 404 a missing bucket (or a provider without HeadBucket
-        // support, in which case fall back to a shallow list call).
         try {
             $this->send('HEAD', '', []);
             return true;
@@ -189,14 +182,12 @@ class S3Client
                 throw new S3Exception("Bucket \"{$this->bucket}\" not found.", $e->getStatus(), $e->getS3Code());
             }
         }
-        // Fallback: ListObjectsV2 with 1 key proves both auth and access.
         $this->send('GET', '', ['list-type' => '2', 'max-keys' => '1']);
         return true;
     }
 
     /**
-     * Create the configured bucket. Fails with 409 when it already exists.
-     * us-east-1 and 'auto' (Cloudflare R2) take no location constraint.
+     * Create the configured bucket.
      */
     public function createBucket(): void
     {
@@ -205,7 +196,7 @@ class S3Client
             $this->send('PUT', '', []);
         } else {
             $xml = '<CreateBucketConfiguration><LocationConstraint>'
-                . htmlspecialchars($this->region, ENT_XML1)
+                . htmlspecialchars($this->region, ENT_XML1, 'UTF-8')
                 . '</LocationConstraint></CreateBucketConfiguration>';
             $this->send('PUT', '', [], [
                 'body' => $xml,
@@ -264,6 +255,8 @@ class S3Client
     /**
      * Upload an object from a readable stream. Uses the multipart API
      * for large files. Returns the object's ETag (without quotes).
+     *
+     * @param resource $stream
      */
     public function putObject(string $key, $stream, ?int $size = null, ?string $contentType = null): string
     {
@@ -283,8 +276,6 @@ class S3Client
             'uploadSize' => $size,
         ]);
         $etag = trim($r['headers']['etag'] ?? '', '"');
-        // Seed per-request HEAD cache so follow-up mimeType()/fileSize()
-        // calls inside PKPFileService::add() avoid a redundant HEAD round-trip.
         $this->headCache[$cacheKey] = [
             'size' => $size,
             'etag' => $etag,
@@ -296,6 +287,8 @@ class S3Client
 
     /**
      * Download an object, writing the body to the given stream.
+     *
+     * @param resource $targetStream
      */
     public function getObject(string $key, $targetStream): void
     {
@@ -315,7 +308,6 @@ class S3Client
      */
     public function readObjectToStream(string $key)
     {
-        // 2 MiB kept in memory, larger responses spill to a temp file
         $stream = fopen('php://temp/maxmemory:2097152', 'w+b');
         $this->getObject($key, $stream);
         rewind($stream);
@@ -324,7 +316,6 @@ class S3Client
 
     /**
      * Stream an object (or byte range) to the client as an HTTP response.
-     * Headers must already have been sent by the caller.
      */
     public function passthroughObject(string $key, ?string $rangeHeader = null): void
     {
@@ -343,7 +334,7 @@ class S3Client
     }
 
     /**
-     * Delete an object. S3 reports success (204) even for missing keys.
+     * Delete an object.
      */
     public function deleteObject(string $key): void
     {
@@ -352,12 +343,9 @@ class S3Client
     }
 
     /**
-     * Batch-delete multiple objects using S3 DeleteObjects (up to 1,000 keys
-     * per HTTP POST). Much faster than deleting one object at a time.
+     * Batch-delete multiple objects using S3 DeleteObjects (up to 1,000 keys per POST).
      *
-     * @param array<int, string> $keys keys relative to the configured prefix
-     *
-     * @return int number of keys deleted
+     * @param array<int, string> $keys
      */
     public function deleteObjects(array $keys): int
     {
@@ -422,20 +410,14 @@ class S3Client
     }
 
     /**
-     * Stream object keys under a prefix as a Generator (O(1) memory across
-     * arbitrarily large buckets). Each yielded item includes the object's ETag
-     * (without quotes), size, and lastModified timestamp.
+     * Stream object keys under a prefix as a Generator (O(1) memory).
      *
-     * @return \Generator<int, array{key:string,size:int,etag:string,lastModified:string}>
+     * @return Generator<int, array{key:string,size:int,etag:string,lastModified:string}>
      */
-    public function iterateKeys(string $prefix = '', int $maxKeys = 0): \Generator
+    public function iterateKeys(string $prefix = '', int $maxKeys = 0): Generator
     {
         $yielded = 0;
         $continuationToken = '';
-        // The bucket-level request path stays at the bucket root; the
-        // key prefix scopes the listing through the query parameter.
-        // Preserve any trailing slash on $prefix so callers can scope
-        // strictly to a directory boundary (e.g. "journals/1/").
         $cleanPrefix = ltrim($prefix, '/');
         if ($this->prefix === '') {
             $effectivePrefix = $cleanPrefix;
@@ -453,7 +435,6 @@ class S3Client
             }
             $r = $this->send('GET', '', $query);
             $xml = $r['body'];
-            // Parse <Contents> blocks
             if (preg_match_all('#<Contents>(.*?)</Contents>#s', $xml, $blocks)) {
                 foreach ($blocks[1] as $block) {
                     $key = $this->stripPrefix($this->xmlValue($block, 'Key'));
@@ -481,10 +462,8 @@ class S3Client
 
     /**
      * List object keys under a prefix as an array.
-     * For very large listings, prefer iterateKeys() to keep memory usage O(1).
      *
      * @return array<int, array{key:string,size:int,etag:string,lastModified:string}>
-     *  Keys are returned relative to the configured key prefix.
      */
     public function listKeys(string $prefix = '', int $maxKeys = 0): array
     {
@@ -494,8 +473,7 @@ class S3Client
     /**
      * Build a presigned GET URL valid for the given number of seconds.
      *
-     * @param array<string,string> $extraQuery optional signed query params
-     *  (e.g. response-content-disposition, response-content-type)
+     * @param array<string,string> $extraQuery
      */
     public function presignedGetUrl(string $key, int $expires = 300, array $extraQuery = []): string
     {
@@ -520,7 +498,6 @@ class S3Client
             . "host\n"
             . self::UNSIGNED_PAYLOAD;
 
-        // string to sign carries the bare scope, not the credential
         $stringToSign = "AWS4-HMAC-SHA256\n{$amzDate}\n{$scope}\n"
             . hash('sha256', $canonicalRequest);
 
@@ -536,10 +513,19 @@ class S3Client
     // Internals
     //
 
+    /**
+     * Release the cURL handle safely across PHP 7.4 (resource) and PHP 8.0-8.5 (CurlHandle object).
+     */
+    private function closeCurlHandle(): void
+    {
+        if (is_resource($this->curlHandle)) {
+            curl_close($this->curlHandle);
+        }
+        $this->curlHandle = null;
+    }
+
     private function applyPrefix(string $key): string
     {
-        // bucket-level operations (empty key) address the bucket root and
-        // never carry the prefix; listing scopes itself through the query
         $key = ltrim($key, '/');
         if ($key === '') {
             return '';
@@ -549,10 +535,11 @@ class S3Client
 
     private function stripPrefix(string $key): string
     {
-        if ($this->prefix === '' || !str_starts_with($key, $this->prefix . '/')) {
+        $prefixSlash = $this->prefix . '/';
+        if ($this->prefix === '' || strncmp($key, $prefixSlash, strlen($prefixSlash)) !== 0) {
             return $key;
         }
-        return substr($key, strlen($this->prefix) + 1);
+        return substr($key, strlen($prefixSlash));
     }
 
     private function host(): string
@@ -561,11 +548,6 @@ class S3Client
         return $this->usePathStyle ? $host : $this->bucket . '.' . $host;
     }
 
-    /**
-     * URI-encoded absolute path of an object, used identically in the
-     * canonical request and in the request URL. Each segment is encoded
-     * per RFC 3986, slashes are preserved.
-     */
     private function canonicalPath(string $key): string
     {
         $path = $this->usePathStyle ? '/' . rawurlencode($this->bucket) : '';
@@ -585,11 +567,6 @@ class S3Client
         return implode('&', $pairs);
     }
 
-    /**
-     * Derive the SigV4 signing key for the short date.
-     *
-     * @return string binary hmac
-     */
     private function signingKey(string $dateShort): string
     {
         $kDate = hash_hmac('sha256', $dateShort, 'AWS4' . $this->secretAccessKey, true);
@@ -599,11 +576,7 @@ class S3Client
     }
 
     /**
-     * Sign and send a request via cURL with automatic exponential backoff
-     * retry on transient S3 / network errors.
-     *
-     * @param array $options contentType, uploadStream, uploadSize, body,
-     *  extraSignedHeaders, payloadHash, writeCallback, noTimeout
+     * Sign and send a request via cURL with automatic exponential backoff retry.
      *
      * @return array{status:int,headers:array<string,string>,body:string}
      */
@@ -640,16 +613,12 @@ class S3Client
                     throw $e;
                 }
 
-                // Exponential backoff: 250ms, then 750ms
                 usleep((int) (250000 * (3 ** $attempt)));
                 $attempt++;
             }
         }
     }
 
-    /**
-     * Determine whether an S3Exception represents a transient error safe to retry.
-     */
     private function isRetryableError(S3Exception $e): bool
     {
         $status = $e->getStatus();
@@ -663,8 +632,6 @@ class S3Client
     }
 
     /**
-     * Perform a single signed HTTP request via cURL.
-     *
      * @return array{status:int,headers:array<string,string>,body:string}
      */
     private function sendOnce(string $method, string $key, array $query, array $options, int &$bytesStreamed): array
@@ -673,8 +640,6 @@ class S3Client
         $payloadHash = $options['payloadHash']
             ?? (isset($options['uploadStream']) ? self::UNSIGNED_PAYLOAD : self::EMPTY_SHA256);
 
-        // Headers to sign: always host/date/hash, plus content-type and
-        // any caller-provided header. Sorted by lowercase name.
         $headers = [
             'host' => $this->host(),
             'x-amz-content-sha256' => $payloadHash,
@@ -710,8 +675,6 @@ class S3Client
             . $signedHeaders . "\n"
             . $payloadHash;
 
-        // NB: the string to sign carries the bare scope; the access key
-        // appears only in the Authorization header's Credential value.
         $stringToSign = "AWS4-HMAC-SHA256\n{$amzDate}\n{$scope}\n"
             . hash('sha256', $canonicalRequest);
 
@@ -720,7 +683,6 @@ class S3Client
             . ', SignedHeaders=' . $signedHeaders
             . ', Signature=' . $signature;
 
-        // Build the request URL from the same canonical parts
         $scheme = strtolower((string) (parse_url($this->endpoint, PHP_URL_SCHEME) ?: 'https'));
         $url = $scheme . '://' . $this->host() . $canonicalUri
             . ($canonicalQuery !== '' ? '?' . $canonicalQuery : '');
@@ -742,8 +704,6 @@ class S3Client
         $headerFn = function ($ch, string $line) use (&$responseHeaders): int {
             $len = strlen($line);
             if (preg_match('#^HTTP/\S+\s+(\d{3})#', $line, $m)) {
-                // 100-continue and redirects are overwritten by the
-                // final status line, which is what we want.
                 $responseHeaders['__status'] = (int) $m[1];
             } elseif (strpos($line, ':') !== false) {
                 [$name, $value] = explode(':', $line, 2);
@@ -781,26 +741,20 @@ class S3Client
             CURLOPT_SSL_VERIFYHOST => $this->verifySsl ? 2 : 0,
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_HEADER => false,
-            // NB: do not set CURLOPT_RETURNTRANSFER => false explicitly:
-            // on PHP 8.4 it bypasses CURLOPT_WRITEFUNCTION and spills the
-            // response body to stdout. Omitting it keeps the callbacks.
         ];
-        // Restrict cURL to HTTP(S) only as defense-in-depth against SSRF protocol smuggling.
         if (defined('CURLOPT_PROTOCOLS_STR')) {
             $curlopt[CURLOPT_PROTOCOLS_STR] = 'http,https';
         } elseif (defined('CURLPROTO_HTTP') && defined('CURLPROTO_HTTPS')) {
             $curlopt[CURLOPT_PROTOCOLS] = CURLPROTO_HTTP | CURLPROTO_HTTPS;
         }
         if ($method === 'HEAD') {
-            // A HEAD response carries headers only; without this curl
-            // waits for a body announced by Content-Length and fails.
             $curlopt[CURLOPT_NOBODY] = true;
         }
         if (isset($options['uploadStream'])) {
             $curlopt[CURLOPT_UPLOAD] = true;
             $curlopt[CURLOPT_INFILE] = $options['uploadStream'];
             $curlopt[CURLOPT_INFILESIZE] = (int) ($options['uploadSize'] ?? 0);
-            $curlopt[CURLOPT_TIMEOUT] = 0; // large bodies must not hit the general timeout
+            $curlopt[CURLOPT_TIMEOUT] = 0;
         } elseif (isset($options['body'])) {
             $curlopt[CURLOPT_POSTFIELDS] = (string) $options['body'];
         }
@@ -811,9 +765,7 @@ class S3Client
         $error = curl_error($ch);
 
         if ($errno) {
-            // Discard broken transport handle so next call starts fresh.
-            @curl_close($this->curlHandle);
-            $this->curlHandle = null;
+            $this->closeCurlHandle();
             throw new S3Exception('Storage endpoint transport error (cURL ' . $errno . '): ' . $error);
         }
 
@@ -836,8 +788,7 @@ class S3Client
     }
 
     /**
-     * Upload a large object using the S3 multipart API. Reads the source
-     * stream sequentially in PART_SIZE chunks; memory use stays constant.
+     * @param resource $stream
      */
     private function multipartUpload(string $key, $stream, ?string $contentType): string
     {
@@ -893,7 +844,6 @@ class S3Client
             ];
             return $finalEtag;
         } catch (S3Exception $e) {
-            // best-effort abort so no orphaned parts keep billing storage
             try {
                 $this->send('DELETE', $key, ['uploadId' => $uploadId]);
             } catch (S3Exception $ignored) {
@@ -903,8 +853,7 @@ class S3Client
     }
 
     /**
-     * Read up to $length bytes from a stream, looping past short reads so
-     * multipart upload parts never fall below S3's 5 MiB minimum size.
+     * @param resource $stream
      */
     private function readChunk($stream, int $length): string
     {
@@ -919,9 +868,6 @@ class S3Client
         return $buffer;
     }
 
-    /**
-     * Extract a tag's text content from a simple S3 XML response.
-     */
     private function xmlValue(string $xml, string $tag): string
     {
         if (preg_match('#<' . preg_quote($tag, '#') . '>(.*?)</' . preg_quote($tag, '#') . '>#s', $xml, $m)) {

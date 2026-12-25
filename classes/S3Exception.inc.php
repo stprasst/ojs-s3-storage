@@ -1,7 +1,7 @@
 <?php
 
 /**
- * @file plugins/generic/s3Storage/classes/S3Exception.php
+ * @file plugins/generic/s3Storage/classes/S3Exception.inc.php
  *
  * Copyright (c) 2026 Stefanus Eko Prasetyo
  * Distributed under the GNU GPL v3. For full terms see the file LICENSE.
@@ -10,12 +10,10 @@
  *
  * @ingroup plugins_generic_s3Storage
  *
- * @brief Exception thrown by the S3Client for transport and API errors.
+ * @brief Exception thrown by S3Client for transport and API errors (OJS 3.3.x, PHP 7.4-8.5).
  */
 
-namespace APP\plugins\generic\s3Storage\classes;
-
-class S3Exception extends \Exception
+class S3Exception extends Exception
 {
     /** @var int HTTP status code, 0 for transport errors */
     private int $status;

@@ -1,7 +1,7 @@
 <?php
 
 /**
- * @file plugins/generic/s3Storage/S3StoragePlugin.php
+ * @file plugins/generic/s3Storage/S3StoragePlugin.inc.php
  *
  * Copyright (c) 2026 Stefanus Eko Prasetyo
  * Distributed under the GNU GPL v3. For full terms see the file LICENSE.
@@ -10,41 +10,23 @@
  *
  * @ingroup plugins_generic_s3Storage
  *
- * @brief Stores OJS submission files in S3-compatible object storage
- *  (Cloudflare R2, AWS S3, Wasabi, DigitalOcean Spaces, MinIO, ...) and
- *  serves them from the bucket, freeing the web host's disk.
+ * @brief Stores OJS 3.3.x submission files in S3-compatible object storage
+ *  (Amazon S3, Cloudflare R2, Wasabi, DigitalOcean Spaces, Backblaze B2, MinIO)
+ *  and serves them from the bucket, freeing the web host's disk.
  *
- *  Relies on the official File::adapter hook to replace OJS's local
- *  Flysystem adapter and on the File::download hook to serve requests.
- *  No core files are modified.
+ *  Relies on the official File::adapter, File::download, Mail::send, and
+ *  ArticleSearchIndex::submissionFileChanged hooks. No core files are modified.
+ *  Compatible with PHP 7.4 through PHP 8.5.
  */
 
-namespace APP\plugins\generic\s3Storage;
+use Illuminate\Database\Capsule\Manager as Capsule;
 
-use APP\core\Application;
-use APP\journal\Journal;
-use APP\notification\NotificationManager;
-use APP\plugins\generic\s3Storage\classes\form\SettingsForm;
-use APP\plugins\generic\s3Storage\classes\Migrator;
-use APP\plugins\generic\s3Storage\classes\S3Adapter;
-use APP\plugins\generic\s3Storage\classes\S3Client;
-use APP\plugins\generic\s3Storage\classes\S3Exception;
-use APP\template\TemplateManager;
-use Illuminate\Support\Facades\DB;
-use PKP\config\Config;
-use PKP\core\JSONMessage;
-use PKP\db\DAORegistry;
-use PKP\linkAction\LinkAction;
-use PKP\linkAction\request\AjaxModal;
-use PKP\mail\Mailable;
-use PKP\notification\PKPNotification;
-use PKP\plugins\GenericPlugin;
-use PKP\plugins\Hook;
-use PKP\search\SearchFileParser;
-use PKP\search\SubmissionSearchIndex;
-use PKP\security\Role;
-use PKP\submission\PKPSubmission;
-use PKP\submissionFile\SubmissionFile;
+import('lib.pkp.classes.plugins.GenericPlugin');
+require_once __DIR__ . '/classes/S3Exception.inc.php';
+require_once __DIR__ . '/classes/S3Client.inc.php';
+require_once __DIR__ . '/classes/S3Adapter.inc.php';
+require_once __DIR__ . '/classes/Migrator.inc.php';
+require_once __DIR__ . '/classes/form/SettingsForm.inc.php';
 
 class S3StoragePlugin extends GenericPlugin
 {
@@ -78,33 +60,29 @@ class S3StoragePlugin extends GenericPlugin
     public function register($category, $path, $mainContextId = null)
     {
         $success = parent::register($category, $path, $mainContextId);
-        if (!$success || Application::isUnderMaintenance()) {
+        if (!$success || !Config::getVar('general', 'installed') || defined('RUNNING_UPGRADE')) {
             return $success;
         }
         if (!$this->getEnabled($mainContextId) && !$this->getEnabled(self::SITE_CONTEXT)) {
             return $success;
         }
         if ($this->getSetting(self::SITE_CONTEXT, 'offloadEnabled')) {
-            Hook::add('File::adapter', [$this, 'callbackFileAdapter']);
-            Hook::add('File::download', [$this, 'callbackFileDownload']);
-            // Stage offloaded submission files locally just-in-time when an
-            // editor attaches them to a decision email, then clean up at shutdown.
-            Hook::add('Decision::validate', [$this, 'callbackDecisionValidate']);
-            // Full-text extraction of submission files reads the local path
-            // directly; skip by default, or optionally stage into temp when
-            // fullTextIndexing is enabled in plugin settings.
-            Hook::add('ArticleSearchIndex::submissionFileChanged', [$this, 'callbackSearchIndexing']);
+            HookRegistry::register('File::adapter', [$this, 'callbackFileAdapter']);
+            HookRegistry::register('File::download', [$this, 'callbackFileDownload']);
+            // Stage offloaded submission files locally just-in-time when OJS 3.3
+            // attaches them to an outgoing email, then remove temp copies at shutdown.
+            HookRegistry::register('Mail::send', [$this, 'callbackMailSend']);
+            // Full-text extraction of submission files reads the local path directly;
+            // skip by default, or optionally stage into temp when fullTextIndexing is ON.
+            HookRegistry::register('ArticleSearchIndex::submissionFileChanged', [$this, 'callbackSearchIndexing']);
         }
         return $success;
     }
 
     /**
      * @copydoc Plugin::isSitePlugin()
-     *
-     * The files directory and the bucket are per-installation, so the
-     * plugin is configured and enabled once at the site level.
      */
-    public function isSitePlugin(): bool
+    public function isSitePlugin()
     {
         return true;
     }
@@ -112,7 +90,7 @@ class S3StoragePlugin extends GenericPlugin
     /**
      * @copydoc Plugin::getDisplayName()
      */
-    public function getDisplayName(): string
+    public function getDisplayName()
     {
         return __('plugins.generic.s3Storage.displayName');
     }
@@ -120,7 +98,7 @@ class S3StoragePlugin extends GenericPlugin
     /**
      * @copydoc Plugin::getDescription()
      */
-    public function getDescription(): string
+    public function getDescription()
     {
         return __('plugins.generic.s3Storage.description');
     }
@@ -132,10 +110,11 @@ class S3StoragePlugin extends GenericPlugin
     {
         $actions = parent::getActions($request, $actionArgs);
         $user = $request->getUser();
-        if (!$this->getEnabled() || !$user || !$user->hasRole([Role::ROLE_ID_SITE_ADMIN], Application::SITE_CONTEXT_ID)) {
+        if (!$this->getEnabled() || !$this->isSiteAdmin($user)) {
             return $actions;
         }
         $router = $request->getRouter();
+        import('lib.pkp.classes.linkAction.request.AjaxModal');
         array_unshift($actions, new LinkAction(
             'settings',
             new AjaxModal(
@@ -158,7 +137,7 @@ class S3StoragePlugin extends GenericPlugin
     public function manage($args, $request)
     {
         $user = $request->getUser();
-        if (!$user || !$user->hasRole([Role::ROLE_ID_SITE_ADMIN], Application::SITE_CONTEXT_ID)) {
+        if (!$this->isSiteAdmin($user)) {
             return new JSONMessage(false, __('plugins.generic.s3Storage.error.adminOnly'));
         }
 
@@ -166,15 +145,16 @@ class S3StoragePlugin extends GenericPlugin
             case 'settings':
                 $templateMgr = TemplateManager::getManager($request);
                 $templateMgr->registerPlugin('function', 'plugin_url', [$this, 'smartyPluginUrl']);
-                $form = new SettingsForm($this);
+                $form = new S3StorageSettingsForm($this);
                 if ($request->getUserVar('save')) {
                     $form->readInputData();
                     if ($form->validate()) {
                         $form->execute();
+                        import('classes.notification.NotificationManager');
                         $notificationMgr = new NotificationManager();
                         $notificationMgr->createTrivialNotification(
                             $user->getId(),
-                            PKPNotification::NOTIFICATION_TYPE_SUCCESS,
+                            NOTIFICATION_TYPE_SUCCESS,
                             ['contents' => __('common.changesSaved')]
                         );
                         return new JSONMessage(true);
@@ -236,9 +216,9 @@ class S3StoragePlugin extends GenericPlugin
                     return new JSONMessage(false, __('plugins.generic.s3Storage.error.csrf'));
                 }
                 $state = $this->getSetting(self::SITE_CONTEXT, 'migrationState') ?: [];
-                $total = (int) DB::table('files')->count();
-                $remaining = (int) DB::table('files')
-                    ->where('file_id', '>', (int) ($state[Migrator::STATE_LAST_FILE_ID] ?? 0))
+                $total = (int) Capsule::table('files')->count();
+                $remaining = (int) Capsule::table('files')
+                    ->where('file_id', '>', (int) ($state[S3StorageMigrator::STATE_LAST_FILE_ID] ?? 0))
                     ->count();
                 return new JSONMessage(true, [
                     'total' => $total,
@@ -254,44 +234,40 @@ class S3StoragePlugin extends GenericPlugin
     //
 
     /**
-     * File::adapter — replace OJS's local Flysystem adapter with the
-     * bucket so every file handled by PKPFileService is stored remotely.
+     * File::adapter — replace OJS 3.3's Local Flysystem v1 adapter with S3Adapter.
      */
     public function callbackFileAdapter($hookName, $args)
     {
         $adapter =& $args[0];
         $client = $this->getClient();
         if ($client === null) {
-            // incomplete configuration: keep local storage as a safe fallback
-            return Hook::CONTINUE;
+            return false;
         }
         $adapter = new S3Adapter($client);
-        return Hook::ABORT;
+        return true;
     }
 
     /**
-     * File::download — serve the object from the bucket after OJS's own
-     * access checks have already run:
+     * File::download — serve the object from S3/R2 after OJS's access checks:
      *  - presigned: HTTP 302 to a short-lived signed URL on a private bucket
      *  - redirect:  HTTP 302 to publicBaseUrl for published open-access galleys
-     *  - proxy:     stream the object through PHP
+     *  - proxy:     stream via PHP with 304 Not Modified, smart Cache-Control, & HTTP Range
      */
     public function callbackFileDownload($hookName, $args)
     {
         $file = $args[0];
-        $filename = &$args[1];
+        $filename =& $args[1];
         $inline = (bool) $args[2];
         $client = $this->getClient();
         if ($client === null) {
-            return Hook::CONTINUE;
+            return false;
         }
         $path = (string) $file->path;
         try {
-            // Reuses the per-request HEAD cache populated by PKPFileService::download()
             $head = $client->headObject($path);
         } catch (S3Exception $e) {
             error_log('s3Storage: object miss for "' . $path . '" (' . $e->getMessage() . ')');
-            return Hook::CONTINUE; // let OJS produce its 404
+            return false;
         }
 
         $settings = $this->loadSettings();
@@ -326,8 +302,6 @@ class S3StoragePlugin extends GenericPlugin
         $isPublicGalley = $this->isPublishedGalleyFile((int) $file->id);
         $cacheControl = $this->buildProxyCacheControl($isPublicGalley);
 
-        // Handle conditional GET (If-None-Match -> 304 Not Modified) to avoid
-        // downloading & streaming unchanged objects on repeat views.
         if ($etag !== '' && !empty($_SERVER['HTTP_IF_NONE_MATCH'])
             && $this->ifNoneMatchMatches((string) $_SERVER['HTTP_IF_NONE_MATCH'], $etag)) {
             header('HTTP/1.1 304 Not Modified', true, 304);
@@ -339,8 +313,6 @@ class S3StoragePlugin extends GenericPlugin
             exit;
         }
 
-        // Parse optional HTTP Range header for partial/resumable streaming
-        // (greatly speeds up PDF.js rendering of large PDFs in proxy mode).
         $rangeHeader = null;
         $rangeStart = 0;
         $rangeEnd = max(0, $totalSize - 1);
@@ -359,20 +331,15 @@ class S3StoragePlugin extends GenericPlugin
             }
         }
 
-        // Release PHP session lock and execution time limit so large proxy
-        // downloads do not block concurrent user tabs or time out mid-stream.
         if (session_status() === PHP_SESSION_ACTIVE) {
             session_write_close();
         }
         @set_time_limit(0);
 
-        // Discard any active PHP output buffers so large files stream
-        // directly to the client without buffering in memory.
         while (ob_get_level() > 0) {
             ob_end_clean();
         }
 
-        // Stream the object (or requested byte range) through PHP
         if ($isPartial) {
             $contentLength = ($rangeEnd - $rangeStart) + 1;
             header('HTTP/1.1 206 Partial Content', true, 206);
@@ -400,74 +367,61 @@ class S3StoragePlugin extends GenericPlugin
     }
 
     /**
-     * Decision::validate — when an editorial decision passes validation and
-     * includes submission-file email attachments whose local copies were
-     * offloaded to S3, stream them into files_dir just-in-time so OJS's
-     * Mailable::attachSubmissionFile() succeeds without modifying core, then
-     * delete the staged copies at request shutdown.
+     * Mail::send — stage any offloaded files_dir email attachments from S3
+     * right before OJS 3.3's Mail::send() reads them from disk, and clean up
+     * the temporary copies at request shutdown.
      */
-    public function callbackDecisionValidate($hookName, $args)
+    public function callbackMailSend($hookName, $args)
     {
-        $errors = $args[0] ?? [];
-        $props = $args[1] ?? [];
-        if (!empty($errors) || empty($props['actions']) || !is_array($props['actions'])) {
-            return Hook::CONTINUE;
+        $mail = $args[0] ?? null;
+        if (!is_object($mail) || !method_exists($mail, 'getAttachments')) {
+            return false;
         }
-
-        $submissionFileIds = [];
-        foreach ($props['actions'] as $action) {
-            if (!is_array($action) || empty($action['attachments']) || !is_array($action['attachments'])) {
-                continue;
-            }
-            foreach ($action['attachments'] as $attachment) {
-                if (is_array($attachment) && !empty($attachment[Mailable::ATTACHMENT_SUBMISSION_FILE])) {
-                    $submissionFileIds[] = (int) $attachment[Mailable::ATTACHMENT_SUBMISSION_FILE];
-                }
-            }
-        }
-        $submissionFileIds = array_values(array_unique(array_filter($submissionFileIds, fn (int $id) => $id > 0)));
-        if (empty($submissionFileIds)) {
-            return Hook::CONTINUE;
-        }
-
-        $client = $this->getClient();
-        if ($client === null) {
-            return Hook::CONTINUE;
+        $attachments = $mail->getAttachments();
+        if (empty($attachments) || !is_array($attachments)) {
+            return false;
         }
 
         $filesDirReal = realpath((string) Config::getVar('files', 'files_dir'));
         if ($filesDirReal === false) {
-            return Hook::CONTINUE;
+            return false;
         }
         $rootNorm = rtrim(str_replace('\\', '/', $filesDirReal), '/');
+        $rootPrefix = $rootNorm . '/';
+        $client = null;
 
-        $submissionId = (int) ($props['submissionId'] ?? 0);
-        if ($submissionId <= 0) {
-            return Hook::CONTINUE;
-        }
-
-        $rows = DB::table('submission_files as sf')
-            ->join('files as f', 'f.file_id', '=', 'sf.file_id')
-            ->where('sf.submission_id', $submissionId)
-            ->whereIn('sf.submission_file_id', $submissionFileIds)
-            ->get(['sf.submission_file_id', 'f.path']);
-
-        foreach ($rows as $row) {
-            $path = (string) $row->path;
-            $localPath = $this->resolveSafeFilesDirPath($rootNorm, $path);
-            if ($localPath === null || is_file($localPath)) {
-                // Unsafe path or already present on local disk — leave untouched.
+        foreach ($attachments as $attachment) {
+            $attachPath = is_array($attachment) ? (string) ($attachment['pathname'] ?? '') : '';
+            if ($attachPath === '' || is_file($attachPath)) {
                 continue;
             }
-            $this->stageObjectLocally($client, $path, $localPath);
+            $normAttach = str_replace('\\', '/', $attachPath);
+            if (strncmp($normAttach, $rootPrefix, strlen($rootPrefix)) !== 0) {
+                continue;
+            }
+            $relPath = substr($normAttach, strlen($rootPrefix));
+            $safeLocal = $this->resolveSafeFilesDirPath($rootNorm, $relPath);
+            if ($safeLocal === null || is_file($safeLocal)) {
+                continue;
+            }
+            // Verify this relative path actually belongs to an indexed OJS file row.
+            $existsInDb = Capsule::table('files')->where('path', $relPath)->exists();
+            if (!$existsInDb) {
+                continue;
+            }
+            if ($client === null) {
+                $client = $this->getClient();
+                if ($client === null) {
+                    return false;
+                }
+            }
+            $this->stageObjectLocally($client, $relPath, $safeLocal);
         }
-
-        return Hook::CONTINUE;
+        return false;
     }
 
     /**
-     * Remove any temporary local files staged for editorial decision email
-     * attachments and prune empty directories created along the way.
+     * Remove any temporary local files staged for email attachments.
      */
     public function cleanupStagedFiles(): void
     {
@@ -482,17 +436,18 @@ class S3StoragePlugin extends GenericPlugin
             return;
         }
         $rootNorm = rtrim(str_replace('\\', '/', $filesDirReal), '/');
+        $rootPrefix = $rootNorm . '/';
 
         foreach ($files as $stagedPath) {
             $norm = str_replace('\\', '/', $stagedPath);
-            if (!str_starts_with($norm, $rootNorm . '/')) {
+            if (strncmp($norm, $rootPrefix, strlen($rootPrefix)) !== 0) {
                 continue;
             }
             if (is_file($norm)) {
                 @unlink($norm);
             }
             $dir = dirname($norm);
-            while (str_starts_with($dir, $rootNorm . '/') && $dir !== $rootNorm) {
+            while (strncmp($dir, $rootPrefix, strlen($rootPrefix)) === 0 && $dir !== $rootNorm) {
                 if (!@rmdir($dir)) {
                     break;
                 }
@@ -503,67 +458,63 @@ class S3StoragePlugin extends GenericPlugin
 
     /**
      * ArticleSearchIndex::submissionFileChanged — skips full-text indexing by
-     * default when offload is active. When the optional fullTextIndexing setting
-     * is enabled, streams the object into a temporary file under sys_get_temp_dir(),
-     * runs OJS's SearchFileParser + ArticleSearchDAO, and immediately deletes the
-     * temp file so disk usage stays bounded even during rebuildSearchIndex.php.
+     * default, or streams supported files (<= 50 MiB) into sys_get_temp_dir()
+     * when fullTextIndexing is enabled and cleans up immediately per file.
      */
     public function callbackSearchIndexing($hookName, $args)
     {
         $settings = $this->loadSettings();
         if (empty($settings['fullTextIndexing'])) {
-            return Hook::ABORT;
+            return true;
         }
 
         $articleId = (int) ($args[0] ?? 0);
         $type = (int) ($args[1] ?? 0);
         $submissionFileId = (int) ($args[2] ?? 0);
         if ($articleId <= 0 || $submissionFileId <= 0) {
-            return Hook::ABORT;
+            return true;
         }
 
-        $row = DB::table('submission_files as sf')
+        $row = Capsule::table('submission_files as sf')
             ->join('files as f', 'f.file_id', '=', 'sf.file_id')
             ->where('sf.submission_file_id', $submissionFileId)
             ->first(['f.path', 'f.mimetype']);
         if (!$row || empty($row->path)) {
-            return Hook::ABORT;
+            return true;
         }
 
         $path = (string) $row->path;
         $mimeType = (string) ($row->mimetype ?: 'application/octet-stream');
 
-        // Probe parser availability BEFORE downloading anything from S3 so
-        // unsupported types (or servers without pdftotext) incur zero egress.
+        import('lib.pkp.classes.search.SearchFileParser');
         if (SearchFileParser::fromFileType($mimeType, __FILE__) === null) {
-            return Hook::ABORT;
+            return true;
         }
 
         $client = $this->getClient();
         if ($client === null) {
-            return Hook::ABORT;
+            return true;
         }
 
-        // Guard against /tmp disk exhaustion and PHP stalls on huge files.
         try {
             $head = $client->headObject($path);
             if ((int) $head['size'] > self::MAX_FULLTEXT_INDEX_BYTES) {
-                return Hook::ABORT;
+                return true;
             }
         } catch (S3Exception $e) {
-            return Hook::ABORT;
+            return true;
         }
 
         $tmpPath = @tempnam(sys_get_temp_dir(), 'ojs_s3_idx_');
         if ($tmpPath === false) {
             error_log('s3Storage: unable to create temp file for full-text indexing.');
-            return Hook::ABORT;
+            return true;
         }
 
         try {
             $fp = @fopen($tmpPath, 'wb');
             if ($fp === false) {
-                return Hook::ABORT;
+                return true;
             }
             try {
                 $client->getObject($path, $fp);
@@ -575,12 +526,13 @@ class S3StoragePlugin extends GenericPlugin
 
             $parser = SearchFileParser::fromFileType($mimeType, $tmpPath);
             if ($parser === null) {
-                return Hook::ABORT;
+                return true;
             }
 
             $parser->open();
             try {
-                /** @var \APP\search\ArticleSearchDAO $searchDao */
+                import('lib.pkp.classes.search.SubmissionSearchIndex');
+                /** @var ArticleSearchDAO $searchDao */
                 $searchDao = DAORegistry::getDAO('ArticleSearchDAO');
                 $objectId = $searchDao->insertObject($articleId, $type, $submissionFileId);
                 do {
@@ -593,22 +545,19 @@ class S3StoragePlugin extends GenericPlugin
             } finally {
                 $parser->close();
             }
-        } catch (\Throwable $e) {
+        } catch (Throwable $e) {
             error_log('s3Storage: full-text indexing failed for "' . $path . '" (' . $e->getMessage() . ')');
         } finally {
             @unlink($tmpPath);
         }
 
-        return Hook::ABORT;
+        return true;
     }
 
     //
-    // Public helpers (also used by the settings form)
+    // Public helpers
     //
 
-    /**
-     * Read all site-level settings in one go.
-     */
     public function loadSettings(): array
     {
         if ($this->settingsCache === null) {
@@ -630,23 +579,15 @@ class S3StoragePlugin extends GenericPlugin
         return $this->settingsCache;
     }
 
-    /**
-     * Invalidate cached settings and S3 client after configuration changes.
-     */
     public function clearSettingsCache(): void
     {
         $this->settingsCache = null;
         $this->client = null;
     }
 
-    /**
-     * Encrypt a secret for storage in plugin_settings using AES-256-GCM
-     * keyed from OJS's config.inc.php security salt. Falls back gracefully
-     * to plaintext only if ext-openssl or a non-default salt is unavailable.
-     */
     public function encryptSecret(string $plaintext): string
     {
-        if ($plaintext === '' || str_starts_with($plaintext, self::SECRET_PREFIX)) {
+        if ($plaintext === '' || strncmp($plaintext, self::SECRET_PREFIX, strlen(self::SECRET_PREFIX)) === 0) {
             return $plaintext;
         }
         $key = $this->deriveEncryptionKey();
@@ -670,13 +611,9 @@ class S3StoragePlugin extends GenericPlugin
         return self::SECRET_PREFIX . base64_encode($iv . $tag . $ciphertext);
     }
 
-    /**
-     * Decrypt a secret stored in plugin_settings. Transparently returns
-     * legacy plaintext values that do not carry the encrypted prefix.
-     */
     public function decryptSecret(string $stored): string
     {
-        if ($stored === '' || !str_starts_with($stored, self::SECRET_PREFIX)) {
+        if ($stored === '' || strncmp($stored, self::SECRET_PREFIX, strlen(self::SECRET_PREFIX)) !== 0) {
             return $stored;
         }
         $key = $this->deriveEncryptionKey();
@@ -708,9 +645,6 @@ class S3StoragePlugin extends GenericPlugin
         return $plaintext;
     }
 
-    /**
-     * Build the S3 client from the stored settings.
-     */
     public function getClient(): ?S3Client
     {
         if ($this->client !== null) {
@@ -733,11 +667,6 @@ class S3StoragePlugin extends GenericPlugin
         return $this->client;
     }
 
-    /**
-     * Process one migration batch of local files into the bucket.
-     *
-     * @return ?array updated state incl. progress, null when storage is not configured
-     */
     public function runMigrationBatch(): ?array
     {
         $client = $this->getClient();
@@ -746,14 +675,13 @@ class S3StoragePlugin extends GenericPlugin
         }
         $state = $this->getSetting(self::SITE_CONTEXT, 'migrationState') ?: [];
         $settings = $this->loadSettings();
-        $migrator = new Migrator(
+        $migrator = new S3StorageMigrator(
             $client,
             (string) Config::getVar('files', 'files_dir'),
             (bool) ($settings['deleteLocalAfterUpload'] ?? false)
         );
-        $batch = max(1, min(SettingsForm::MAX_BATCH_SIZE, (int) ($settings['migrateBatchSize'] ?? 25)));
+        $batch = max(1, min(S3StorageSettingsForm::MAX_BATCH_SIZE, (int) ($settings['migrateBatchSize'] ?? 25)));
         $state = $migrator->processBatch($state, $batch);
-        // drop one-off batch bookkeeping before persisting state
         unset($state['batchProcessed']);
         $this->updateSetting(self::SITE_CONTEXT, 'migrationState', $state, 'object');
         return $state;
@@ -763,18 +691,25 @@ class S3StoragePlugin extends GenericPlugin
     // Internals
     //
 
-    /**
-     * A file is safe to redirect to a public bucket URL only when it is a
-     * galley proof (or a galley's dependent asset) belonging to a published
-     * publication of an open-access journal. Review, revision, copyedit and
-     * subscription-gated files stay behind OJS access checks.
-     */
+    private function isSiteAdmin($user): bool
+    {
+        if (!$user || !method_exists($user, 'hasRole')) {
+            return false;
+        }
+        $adminRole = defined('ROLE_ID_SITE_ADMIN') ? ROLE_ID_SITE_ADMIN : 0x00000001;
+        $siteContext = defined('CONTEXT_ID_NONE') ? CONTEXT_ID_NONE : 0;
+        return (bool) $user->hasRole([$adminRole], $siteContext);
+    }
+
     private function isPublishedGalleyFile(int $fileId): bool
     {
-        $published = PKPSubmission::STATUS_PUBLISHED;
-        $openMode = (string) Journal::PUBLISHING_MODE_OPEN;
+        $published = defined('STATUS_PUBLISHED') ? STATUS_PUBLISHED : 3;
+        $openMode = (string) (defined('PUBLISHING_MODE_OPEN') ? PUBLISHING_MODE_OPEN : 0);
+        $proofStage = defined('SUBMISSION_FILE_PROOF') ? SUBMISSION_FILE_PROOF : 10;
+        $depStage = defined('SUBMISSION_FILE_DEPENDENT') ? SUBMISSION_FILE_DEPENDENT : 17;
+        $assocSubFile = defined('ASSOC_TYPE_SUBMISSION_FILE') ? ASSOC_TYPE_SUBMISSION_FILE : 515;
 
-        $isDirectGalley = DB::table('submission_files as sf')
+        $isDirectGalley = Capsule::table('submission_files as sf')
             ->join('publication_galleys as pg', 'pg.submission_file_id', '=', 'sf.submission_file_id')
             ->join('publications as p', 'p.publication_id', '=', 'pg.publication_id')
             ->join('submissions as s', 's.submission_id', '=', 'p.submission_id')
@@ -783,7 +718,7 @@ class S3StoragePlugin extends GenericPlugin
                     ->where('js.setting_name', '=', 'publishingMode');
             })
             ->where('sf.file_id', $fileId)
-            ->where('sf.file_stage', SubmissionFile::SUBMISSION_FILE_PROOF)
+            ->where('sf.file_stage', $proofStage)
             ->where('p.status', $published)
             ->where('s.status', $published)
             ->where(function ($q) use ($openMode) {
@@ -796,7 +731,7 @@ class S3StoragePlugin extends GenericPlugin
             return true;
         }
 
-        return (bool) DB::table('submission_files as dep')
+        return (bool) Capsule::table('submission_files as dep')
             ->join('publication_galleys as pg', 'pg.submission_file_id', '=', 'dep.assoc_id')
             ->join('publications as p', 'p.publication_id', '=', 'pg.publication_id')
             ->join('submissions as s', 's.submission_id', '=', 'p.submission_id')
@@ -805,8 +740,8 @@ class S3StoragePlugin extends GenericPlugin
                     ->where('js.setting_name', '=', 'publishingMode');
             })
             ->where('dep.file_id', $fileId)
-            ->where('dep.file_stage', SubmissionFile::SUBMISSION_FILE_DEPENDENT)
-            ->where('dep.assoc_type', Application::ASSOC_TYPE_SUBMISSION_FILE)
+            ->where('dep.file_stage', $depStage)
+            ->where('dep.assoc_type', $assocSubFile)
             ->where('p.status', $published)
             ->where('s.status', $published)
             ->where(function ($q) use ($openMode) {
@@ -816,11 +751,6 @@ class S3StoragePlugin extends GenericPlugin
             ->exists();
     }
 
-    /**
-     * Choose smart Cache-Control header for proxy downloads: allow CDN/browser
-     * caching for published open-access galleys while keeping unpublished,
-     * review, and subscription-gated files strictly uncached by shared proxies.
-     */
     private function buildProxyCacheControl(bool $isPublicGalley): string
     {
         return $isPublicGalley
@@ -828,9 +758,6 @@ class S3StoragePlugin extends GenericPlugin
             : 'private, no-store';
     }
 
-    /**
-     * Format a safe RFC 5987 Content-Disposition header value.
-     */
     private function buildContentDisposition(string $filename, bool $inline): string
     {
         $disposition = $inline ? 'inline' : 'attachment';
@@ -839,9 +766,6 @@ class S3StoragePlugin extends GenericPlugin
         return "{$disposition}; filename=\"{$safeAscii}\"; filename*=UTF-8''{$encodedUtf8}";
     }
 
-    /**
-     * Check whether an HTTP If-None-Match header matches the object's ETag.
-     */
     private function ifNoneMatchMatches(string $header, string $etag): bool
     {
         $header = trim($header);
@@ -850,7 +774,7 @@ class S3StoragePlugin extends GenericPlugin
         }
         foreach (explode(',', $header) as $candidate) {
             $clean = trim($candidate);
-            if (str_starts_with($clean, 'W/')) {
+            if (strncmp($clean, 'W/', 2) === 0) {
                 $clean = substr($clean, 2);
             }
             $clean = trim($clean, '"');
@@ -862,18 +786,12 @@ class S3StoragePlugin extends GenericPlugin
     }
 
     /**
-     * Parse a single HTTP Range header ("bytes=start-end", "bytes=start-", or
-     * "bytes=-suffix") against $totalSize.
-     *
-     * @return array{0:int,1:int}|false|null
-     *  - [start, end] for a valid single range
-     *  - false when the range is unsatisfiable (416)
-     *  - null when header is not a single byte range (fall back to 200 OK)
+     * @return array|false|null
      */
     private function parseByteRange(string $rangeHeader, int $totalSize)
     {
         if (!preg_match('/^\s*bytes\s*=\s*(\d*)-(\d*)\s*$/i', $rangeHeader, $m)) {
-            return null; // multi-range or non-byte unit: serve full 200 OK
+            return null;
         }
         $startStr = $m[1];
         $endStr = $m[2];
@@ -881,7 +799,6 @@ class S3StoragePlugin extends GenericPlugin
             return false;
         }
         if ($startStr === '') {
-            // Suffix range: last N bytes
             $suffix = (int) $endStr;
             if ($suffix <= 0) {
                 return false;
@@ -898,17 +815,11 @@ class S3StoragePlugin extends GenericPlugin
         return [$start, $end];
     }
 
-    /**
-     * URI-encode an object key for a public URL, preserving slashes.
-     */
     private function encodeKeyPath(string $path): string
     {
         return implode('/', array_map('rawurlencode', explode('/', $path)));
     }
 
-    /**
-     * Validate the CSRF token and enforce POST for AJAX manage verbs.
-     */
     private function checkManageCsrf($request): bool
     {
         if (!$request->isPost()) {
@@ -919,9 +830,6 @@ class S3StoragePlugin extends GenericPlugin
         return $token !== '' && $expected !== '' && hash_equals($expected, $token);
     }
 
-    /**
-     * Validate that a URL uses http(s), has a host, and contains no control chars.
-     */
     private function isValidHttpUrl(string $url): bool
     {
         if ($url === '' || preg_match('/[\s\x00-\x1f]/', $url)) {
@@ -932,11 +840,6 @@ class S3StoragePlugin extends GenericPlugin
         return in_array($scheme, ['http', 'https'], true) && !empty($parts['host']);
     }
 
-    /**
-     * Stream an S3 object into a temporary local file inside files_dir so
-     * OJS core's Mailable::attachSubmissionFile() can read it, and schedule
-     * automatic cleanup on request shutdown.
-     */
     private function stageObjectLocally(S3Client $client, string $objectKey, string $localPath): bool
     {
         $dir = dirname($localPath);
@@ -981,13 +884,9 @@ class S3StoragePlugin extends GenericPlugin
         return true;
     }
 
-    /**
-     * Resolve a relative DB file path strictly within $rootNorm, rejecting
-     * traversal (".."), null bytes, drive paths, and symlinks escaping files_dir.
-     */
     private function resolveSafeFilesDirPath(string $rootNorm, string $path): ?string
     {
-        if ($path === '' || str_contains($path, "\0") || preg_match('#(^|[/\\\\])\.\.([/\\\\]|$)#', $path)) {
+        if ($path === '' || strpos($path, "\0") !== false || preg_match('#(^|[/\\\\])\.\.([/\\\\]|$)#', $path)) {
             return null;
         }
         $rel = ltrim(str_replace('\\', '/', $path), '/');
@@ -995,17 +894,17 @@ class S3StoragePlugin extends GenericPlugin
             return null;
         }
         $candidate = $rootNorm . '/' . $rel;
+        $rootPrefix = $rootNorm . '/';
         if (file_exists($candidate) || is_link($candidate)) {
             $real = realpath($candidate);
             if ($real === false) {
                 return null;
             }
             $realNorm = str_replace('\\', '/', $real);
-            return str_starts_with($realNorm, $rootNorm . '/') ? $realNorm : null;
+            return strncmp($realNorm, $rootPrefix, strlen($rootPrefix)) === 0 ? $realNorm : null;
         }
-        // Check nearest existing ancestor directory is inside $rootNorm (guards against escaping symlinks)
         $ancestor = dirname($candidate);
-        while ($ancestor !== $rootNorm && str_starts_with($ancestor, $rootNorm . '/') && !file_exists($ancestor)) {
+        while ($ancestor !== $rootNorm && strncmp($ancestor, $rootPrefix, strlen($rootPrefix)) === 0 && !file_exists($ancestor)) {
             $ancestor = dirname($ancestor);
         }
         $ancestorReal = realpath($ancestor);
@@ -1013,15 +912,12 @@ class S3StoragePlugin extends GenericPlugin
             return null;
         }
         $ancestorNorm = rtrim(str_replace('\\', '/', $ancestorReal), '/');
-        if ($ancestorNorm !== $rootNorm && !str_starts_with($ancestorNorm, $rootNorm . '/')) {
+        if ($ancestorNorm !== $rootNorm && strncmp($ancestorNorm, $rootPrefix, strlen($rootPrefix)) !== 0) {
             return null;
         }
         return $candidate;
     }
 
-    /**
-     * Derive a 32-byte encryption key from OJS's config.inc.php security salt.
-     */
     private function deriveEncryptionKey(): ?string
     {
         if (!function_exists('openssl_encrypt') || !in_array('aes-256-gcm', openssl_get_cipher_methods(), true)) {
@@ -1036,8 +932,4 @@ class S3StoragePlugin extends GenericPlugin
         }
         return hash_hmac('sha256', 's3Storage:secretAccessKey:v1', $salt, true);
     }
-}
-
-if (!PKP_STRICT_MODE) {
-    class_alias('\APP\plugins\generic\s3Storage\S3StoragePlugin', '\S3StoragePlugin');
 }

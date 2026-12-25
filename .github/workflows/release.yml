@@ -1,16 +1,16 @@
-name: Release OJS Package
+name: Release OJS 3.3 Package
 
 on:
   push:
     tags:
-      - 'v*'
+      - 'v*-ojs33'
 
 permissions:
   contents: write
 
 jobs:
   release:
-    name: Build & Publish OJS Plugin Archive
+    name: Build & Publish OJS 3.3 Plugin Archive
     runs-on: ubuntu-latest
 
     steps:
@@ -19,10 +19,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up PHP 8.3
+      - name: Set up PHP 8.1
         uses: shivammathur/setup-php@v2
         with:
-          php-version: '8.3'
+          php-version: '8.1'
           extensions: curl, openssl, simplexml
           tools: none
 
@@ -31,7 +31,7 @@ jobs:
           find . -name '*.php' -not -path './vendor/*' -print0 | xargs -0 -n1 php -l
           php tests/run.php
 
-      - name: Build OJS-compatible .tar.gz archive
+      - name: Build OJS 3.3 .tar.gz archive
         env:
           TAG: ${{ github.ref_name }}
         run: |
@@ -39,6 +39,7 @@ jobs:
           git archive --format=tar.gz --prefix=s3Storage/ -o "${ARCHIVE}" "${TAG}"
           echo "=== Archive contents ==="
           tar -tzf "${ARCHIVE}"
+          tar -tzf "${ARCHIVE}" | grep -q '^s3Storage/index\.php$'
           tar -tzf "${ARCHIVE}" | grep -q '^s3Storage/version\.xml$'
           if tar -tzf "${ARCHIVE}" | grep -qE '^s3Storage/(\.github|tests)/'; then
             echo "ERROR: dev/CI files leaked into release archive!"
@@ -56,6 +57,6 @@ jobs:
             gh release upload "${TAG}" "${ARCHIVE}" "${ARCHIVE}.sha256" --clobber
           else
             gh release create "${TAG}" "${ARCHIVE}" "${ARCHIVE}.sha256" \
-              --title "s3Storage ${TAG} (OJS 3.4+)" \
+              --title "s3Storage ${TAG} (OJS 3.3.x / PHP 7.4–8.5)" \
               --generate-notes
           fi

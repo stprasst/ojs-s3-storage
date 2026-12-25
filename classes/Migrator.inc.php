@@ -1,58 +1,47 @@
 <?php
 
 /**
- * @file plugins/generic/s3Storage/classes/Migrator.php
+ * @file plugins/generic/s3Storage/classes/Migrator.inc.php
  *
  * Copyright (c) 2026 Stefanus Eko Prasetyo
  * Distributed under the GNU GPL v3. For full terms see the file LICENSE.
  *
- * @class Migrator
+ * @class S3StorageMigrator
  *
  * @ingroup plugins_generic_s3Storage
  *
- * @brief Moves existing OJS submission files (the `files` table) from the
- *  local files directory into the S3/R2 bucket, in resumable batches, and
- *  optionally removes the local copies once they are verified remotely.
+ * @brief Moves existing OJS 3.3.x submission files (`files` table) from local
+ *  disk into S3/R2 in resumable batches with MD5 ETag integrity verification
+ *  and optional ListObjectsV2 pre-indexing. Compatible with PHP 7.4-8.5.
  */
 
-namespace APP\plugins\generic\s3Storage\classes;
+use Illuminate\Database\Capsule\Manager as Capsule;
 
-use Illuminate\Support\Facades\DB;
+require_once __DIR__ . '/S3Client.inc.php';
 
-class Migrator
+class S3StorageMigrator
 {
-    /** state: cursor of the last processed files.file_id */
     public const STATE_LAST_FILE_ID = 'lastFileId';
-    /** state: number of files uploaded during this run */
     public const STATE_UPLOADED = 'uploaded';
-    /** state: number of files found already present in the bucket */
     public const STATE_IN_CLOUD = 'inCloud';
-    /** state: number of local copies deleted */
     public const STATE_LOCAL_DELETED = 'localDeleted';
-    /** state: list of [fileId, path, reason] problems (capped at MAX_STORED_ERRORS) */
     public const STATE_ERRORS = 'errors';
-    /** state: total number of errors encountered during this run */
     public const STATE_ERROR_COUNT = 'errorCount';
-    /** state: true once every row in the files table was processed */
     public const STATE_FINISHED = 'finished';
 
-    /** cap stored error tuples so plugin_settings never grows unbounded */
     public const MAX_STORED_ERRORS = 100;
 
     private S3Client $client;
 
     private string $filesDir;
 
-    /** @var string canonicalized filesDir for path-traversal checks */
     private string $filesDirReal;
 
-    /** @var bool remove local files after a verified upload */
     private bool $deleteLocal;
 
-    /** @var bool simulate migration without writing to S3 or deleting local files */
     private bool $dryRun;
 
-    /** @var ?array<string, array{size:int,etag:string}> optional ListObjectsV2 pre-index */
+    /** @var ?array<string, array{size:int,etag:string}> */
     private ?array $remoteIndex = null;
 
     public function __construct(S3Client $client, string $filesDir, bool $deleteLocal = false, bool $dryRun = false)
@@ -66,11 +55,7 @@ class Migrator
     }
 
     /**
-     * Pre-scan the bucket via ListObjectsV2 (1,000 keys per HTTP request) so
-     * processBatch() can check existence, size, and ETag in memory with zero
-     * per-file HEAD requests. Ideal for CLI runs, resumes, and delete passes.
-     *
-     * @return int number of remote objects indexed
+     * Pre-scan the bucket via ListObjectsV2 (1,000 keys per request).
      */
     public function preIndexRemote(string $prefix = ''): int
     {
@@ -86,8 +71,6 @@ class Migrator
     }
 
     /**
-     * Supply or clear a pre-built remote object index.
-     *
      * @param ?array<string, array{size:int,etag:string}> $index
      */
     public function setRemoteIndex(?array $index): void
@@ -96,27 +79,17 @@ class Migrator
     }
 
     /**
-     * Total rows in the files table and how many are still unprocessed.
-     *
      * @return array{total:int,remaining:int}
      */
     public function getProgress(array $state): array
     {
-        $total = (int) DB::table('files')->count();
-        $remaining = (int) DB::table('files')
+        $total = (int) Capsule::table('files')->count();
+        $remaining = (int) Capsule::table('files')
             ->where('file_id', '>', (int) ($state[self::STATE_LAST_FILE_ID] ?? 0))
             ->count();
         return ['total' => $total, 'remaining' => $remaining];
     }
 
-    /**
-     * Process the next batch of files.
-     *
-     * @param array $state mutable state persisted by the caller between batches
-     * @param int $limit rows per batch
-     *
-     * @return array updated state plus batch summary keys
-     */
     public function processBatch(array $state, int $limit = 25): array
     {
         $state[self::STATE_LAST_FILE_ID] ??= 0;
@@ -126,7 +99,7 @@ class Migrator
         $state[self::STATE_ERRORS] ??= [];
         $state[self::STATE_ERROR_COUNT] ??= count((array) $state[self::STATE_ERRORS]);
 
-        $rows = DB::table('files')
+        $rows = Capsule::table('files')
             ->where('file_id', '>', (int) $state[self::STATE_LAST_FILE_ID])
             ->orderBy('file_id')
             ->limit(max(1, $limit))
@@ -166,8 +139,6 @@ class Migrator
                     $localSize = (int) filesize($localPath);
                     $alreadyValidInCloud = false;
                     if ($remote !== null && (int) $remote['size'] === $localSize) {
-                        // For single-part objects with a standard 32-hex MD5 ETag,
-                        // double-check the checksum before skipping upload / deleting local.
                         if ($localSize < S3Client::MULTIPART_THRESHOLD
                             && preg_match('/^[a-f0-9]{32}$/i', (string) ($remote['etag'] ?? ''))) {
                             $localMd5 = @md5_file($localPath);
@@ -194,9 +165,6 @@ class Migrator
                                     fclose($stream);
                                 }
                             }
-                            // Verify integrity: prefer MD5 ETag check for single-part
-                            // uploads (saves a redundant HEAD round-trip + checks content),
-                            // fall back to HEAD size check for multipart or SSE-KMS objects.
                             if ($localMd5 !== false && preg_match('/^[a-f0-9]{32}$/i', $etag)) {
                                 if (strtolower($etag) !== strtolower($localMd5)) {
                                     throw new S3Exception('ETag/MD5 checksum mismatch after upload');
@@ -225,7 +193,6 @@ class Migrator
                     $this->recordError($state, (int) $row->file_id, $path, $e->getMessage());
                 }
             } else {
-                // No local copy: fine when it already lives in the bucket
                 if ($this->remoteIndex !== null) {
                     if (isset($this->remoteIndex[$normKey])) {
                         $state[self::STATE_IN_CLOUD]++;
@@ -254,9 +221,6 @@ class Migrator
         return $state;
     }
 
-    /**
-     * Record a migration error while capping the persisted list size.
-     */
     private function recordError(array &$state, int $fileId, string $path, string $reason): void
     {
         $state[self::STATE_ERROR_COUNT] = (int) ($state[self::STATE_ERROR_COUNT] ?? 0) + 1;
@@ -265,13 +229,9 @@ class Migrator
         }
     }
 
-    /**
-     * Resolve a relative DB file path inside files_dir, rejecting path
-     * traversal (".."), null bytes, absolute paths, and escaping symlinks.
-     */
     private function resolveSafeLocalPath(string $path): ?string
     {
-        if (str_contains($path, "\0") || preg_match('#(^|[/\\\\])\.\.([/\\\\]|$)#', $path)) {
+        if (strpos($path, "\0") !== false || preg_match('#(^|[/\\\\])\.\.([/\\\\]|$)#', $path)) {
             return null;
         }
         $rel = ltrim(str_replace('\\', '/', $path), '/');
@@ -279,13 +239,14 @@ class Migrator
             return null;
         }
         $candidate = $this->filesDirReal . '/' . $rel;
+        $rootPrefix = $this->filesDirReal . '/';
         if (file_exists($candidate) || is_link($candidate)) {
             $real = realpath($candidate);
             if ($real === false) {
                 return null;
             }
             $realNorm = str_replace('\\', '/', $real);
-            if (!str_starts_with($realNorm, $this->filesDirReal . '/')) {
+            if (strncmp($realNorm, $rootPrefix, strlen($rootPrefix)) !== 0) {
                 return null;
             }
             return $realNorm;
@@ -293,24 +254,20 @@ class Migrator
         return $candidate;
     }
 
-    /**
-     * Remove a verified safe local file and prune now-empty parent directories
-     * up to the files root so the local tree shrinks as data moves to the bucket.
-     */
     private function deleteLocalFile(string $safeLocalPath): void
     {
         $localPath = str_replace('\\', '/', $safeLocalPath);
-        if (!str_starts_with($localPath, $this->filesDirReal . '/')) {
+        $rootPrefix = $this->filesDirReal . '/';
+        if (strncmp($localPath, $rootPrefix, strlen($rootPrefix)) !== 0) {
             return;
         }
         if (is_file($localPath)) {
             @unlink($localPath);
         }
-        // prune empty parent directories (best effort)
         $dir = dirname($localPath);
-        while (str_starts_with($dir, $this->filesDirReal . '/') && $dir !== $this->filesDirReal) {
+        while (strncmp($dir, $rootPrefix, strlen($rootPrefix)) === 0 && $dir !== $this->filesDirReal) {
             if (!@rmdir($dir)) {
-                break; // not empty or not removable
+                break;
             }
             $dir = dirname($dir);
         }
