@@ -33,12 +33,15 @@ use APP\template\TemplateManager;
 use Illuminate\Support\Facades\DB;
 use PKP\config\Config;
 use PKP\core\JSONMessage;
+use PKP\db\DAORegistry;
 use PKP\linkAction\LinkAction;
 use PKP\linkAction\request\AjaxModal;
 use PKP\mail\Mailable;
 use PKP\notification\PKPNotification;
 use PKP\plugins\GenericPlugin;
 use PKP\plugins\Hook;
+use PKP\search\SearchFileParser;
+use PKP\search\SubmissionSearchIndex;
 use PKP\security\Role;
 use PKP\submission\PKPSubmission;
 use PKP\submissionFile\SubmissionFile;
@@ -84,10 +87,10 @@ class S3StoragePlugin extends GenericPlugin
             // Stage offloaded submission files locally just-in-time when an
             // editor attaches them to a decision email, then clean up at shutdown.
             Hook::add('Decision::validate', [$this, 'callbackDecisionValidate']);
-            // Full-text extraction of submission files reads the local
-            // path directly; with offload there is no local copy, so skip
-            // file-content indexing (metadata search keeps working).
-            Hook::add('ArticleSearchIndex::submissionFileChanged', [$this, 'callbackSkipSearchIndexing']);
+            // Full-text extraction of submission files reads the local path
+            // directly; skip by default, or optionally stage into temp when
+            // fullTextIndexing is enabled in plugin settings.
+            Hook::add('ArticleSearchIndex::submissionFileChanged', [$this, 'callbackSearchIndexing']);
         }
         return $success;
     }
@@ -314,6 +317,43 @@ class S3StoragePlugin extends GenericPlugin
             exit;
         }
 
+        $totalSize = (int) $head['size'];
+        $etag = trim((string) ($head['etag'] ?? ''), '"');
+        $lastModified = preg_replace('/[\r\n\x00-\x1f]/', '', (string) ($head['lastModified'] ?? ''));
+
+        // Handle conditional GET (If-None-Match -> 304 Not Modified) to avoid
+        // downloading & streaming unchanged objects on repeat views.
+        if ($etag !== '' && !empty($_SERVER['HTTP_IF_NONE_MATCH'])
+            && $this->ifNoneMatchMatches((string) $_SERVER['HTTP_IF_NONE_MATCH'], $etag)) {
+            header('HTTP/1.1 304 Not Modified', true, 304);
+            header('ETag: "' . $etag . '"');
+            if ($lastModified !== '') {
+                header('Last-Modified: ' . $lastModified);
+            }
+            header('Cache-Control: private');
+            exit;
+        }
+
+        // Parse optional HTTP Range header for partial/resumable streaming
+        // (greatly speeds up PDF.js rendering of large PDFs in proxy mode).
+        $rangeHeader = null;
+        $rangeStart = 0;
+        $rangeEnd = max(0, $totalSize - 1);
+        $isPartial = false;
+        if (!empty($_SERVER['HTTP_RANGE']) && $totalSize > 0) {
+            $parsedRange = $this->parseByteRange((string) $_SERVER['HTTP_RANGE'], $totalSize);
+            if ($parsedRange === false) {
+                header('HTTP/1.1 416 Range Not Satisfiable', true, 416);
+                header('Content-Range: bytes */' . $totalSize);
+                exit;
+            }
+            if (is_array($parsedRange)) {
+                [$rangeStart, $rangeEnd] = $parsedRange;
+                $isPartial = true;
+                $rangeHeader = "bytes={$rangeStart}-{$rangeEnd}";
+            }
+        }
+
         // Release PHP session lock and execution time limit so large proxy
         // downloads do not block concurrent user tabs or time out mid-stream.
         if (session_status() === PHP_SESSION_ACTIVE) {
@@ -327,15 +367,28 @@ class S3StoragePlugin extends GenericPlugin
             ob_end_clean();
         }
 
-        // Stream the object through PHP (mirrors PKPFileService::download)
+        // Stream the object (or requested byte range) through PHP
+        if ($isPartial) {
+            $contentLength = ($rangeEnd - $rangeStart) + 1;
+            header('HTTP/1.1 206 Partial Content', true, 206);
+            header("Content-Range: bytes {$rangeStart}-{$rangeEnd}/{$totalSize}");
+            header('Content-Length: ' . $contentLength);
+        } else {
+            header('Content-Length: ' . $totalSize);
+        }
         header('Content-Type: ' . $mimeType);
         header('X-Content-Type-Options: nosniff');
-        header('Content-Length: ' . $head['size']);
-        header('Accept-Ranges: none');
+        header('Accept-Ranges: bytes');
         header('Content-Disposition: ' . $disposition);
+        if ($etag !== '') {
+            header('ETag: "' . $etag . '"');
+        }
+        if ($lastModified !== '') {
+            header('Last-Modified: ' . $lastModified);
+        }
         header('Cache-Control: private');
         header('Pragma: public');
-        $client->passthroughObject($path);
+        $client->passthroughObject($path, $rangeHeader);
         exit;
     }
 
@@ -436,11 +489,93 @@ class S3StoragePlugin extends GenericPlugin
     }
 
     /**
-     * ArticleSearchIndex::submissionFileChanged — with offload active there
-     * is no local file for the text extractor to parse.
+     * ArticleSearchIndex::submissionFileChanged — skips full-text indexing by
+     * default when offload is active. When the optional fullTextIndexing setting
+     * is enabled, streams the object into a temporary file under sys_get_temp_dir(),
+     * runs OJS's SearchFileParser + ArticleSearchDAO, and immediately deletes the
+     * temp file so disk usage stays bounded even during rebuildSearchIndex.php.
      */
-    public function callbackSkipSearchIndexing($hookName, $args)
+    public function callbackSearchIndexing($hookName, $args)
     {
+        $settings = $this->loadSettings();
+        if (empty($settings['fullTextIndexing'])) {
+            return Hook::ABORT;
+        }
+
+        $articleId = (int) ($args[0] ?? 0);
+        $type = (int) ($args[1] ?? 0);
+        $submissionFileId = (int) ($args[2] ?? 0);
+        if ($articleId <= 0 || $submissionFileId <= 0) {
+            return Hook::ABORT;
+        }
+
+        $row = DB::table('submission_files as sf')
+            ->join('files as f', 'f.file_id', '=', 'sf.file_id')
+            ->where('sf.submission_file_id', $submissionFileId)
+            ->first(['f.path', 'f.mimetype']);
+        if (!$row || empty($row->path)) {
+            return Hook::ABORT;
+        }
+
+        $path = (string) $row->path;
+        $mimeType = (string) ($row->mimetype ?: 'application/octet-stream');
+
+        // Probe parser availability BEFORE downloading anything from S3 so
+        // unsupported types (or servers without pdftotext) incur zero egress.
+        if (SearchFileParser::fromFileType($mimeType, __FILE__) === null) {
+            return Hook::ABORT;
+        }
+
+        $client = $this->getClient();
+        if ($client === null) {
+            return Hook::ABORT;
+        }
+
+        $tmpPath = @tempnam(sys_get_temp_dir(), 'ojs_s3_idx_');
+        if ($tmpPath === false) {
+            error_log('s3Storage: unable to create temp file for full-text indexing.');
+            return Hook::ABORT;
+        }
+
+        try {
+            $fp = @fopen($tmpPath, 'wb');
+            if ($fp === false) {
+                return Hook::ABORT;
+            }
+            try {
+                $client->getObject($path, $fp);
+            } finally {
+                if (is_resource($fp)) {
+                    fclose($fp);
+                }
+            }
+
+            $parser = SearchFileParser::fromFileType($mimeType, $tmpPath);
+            if ($parser === null) {
+                return Hook::ABORT;
+            }
+
+            $parser->open();
+            try {
+                /** @var \APP\search\ArticleSearchDAO $searchDao */
+                $searchDao = DAORegistry::getDAO('ArticleSearchDAO');
+                $objectId = $searchDao->insertObject($articleId, $type, $submissionFileId);
+                do {
+                    for ($buffer = ''; ($chunk = $parser->read()) !== false && strlen($buffer .= $chunk) < 81920;);
+                    if ($buffer !== '') {
+                        $keywords = SubmissionSearchIndex::filterKeywords($buffer);
+                        $searchDao->insertObjectKeywords($objectId, $keywords);
+                    }
+                } while ($chunk !== false);
+            } finally {
+                $parser->close();
+            }
+        } catch (\Throwable $e) {
+            error_log('s3Storage: full-text indexing failed for "' . $path . '" (' . $e->getMessage() . ')');
+        } finally {
+            @unlink($tmpPath);
+        }
+
         return Hook::ABORT;
     }
 
@@ -457,8 +592,8 @@ class S3StoragePlugin extends GenericPlugin
             $names = [
                 'endpoint', 'region', 'bucket', 'accessKeyId', 'secretAccessKey',
                 'usePathStyle', 'keyPrefix', 'offloadEnabled', 'serveMode',
-                'publicBaseUrl', 'deleteLocalAfterUpload', 'migrateBatchSize',
-                'verifySsl',
+                'publicBaseUrl', 'fullTextIndexing', 'deleteLocalAfterUpload',
+                'migrateBatchSize', 'verifySsl',
             ];
             $this->settingsCache = [];
             foreach ($names as $name) {
@@ -667,6 +802,65 @@ class S3StoragePlugin extends GenericPlugin
         $safeAscii = preg_replace('/[^A-Za-z0-9._-]/', '_', $filename) ?: 'file';
         $encodedUtf8 = rawurlencode($filename);
         return "{$disposition}; filename=\"{$safeAscii}\"; filename*=UTF-8''{$encodedUtf8}";
+    }
+
+    /**
+     * Check whether an HTTP If-None-Match header matches the object's ETag.
+     */
+    private function ifNoneMatchMatches(string $header, string $etag): bool
+    {
+        $header = trim($header);
+        if ($header === '*') {
+            return true;
+        }
+        foreach (explode(',', $header) as $candidate) {
+            $clean = trim($candidate);
+            if (str_starts_with($clean, 'W/')) {
+                $clean = substr($clean, 2);
+            }
+            $clean = trim($clean, '"');
+            if ($clean !== '' && hash_equals($etag, $clean)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Parse a single HTTP Range header ("bytes=start-end", "bytes=start-", or
+     * "bytes=-suffix") against $totalSize.
+     *
+     * @return array{0:int,1:int}|false|null
+     *  - [start, end] for a valid single range
+     *  - false when the range is unsatisfiable (416)
+     *  - null when header is not a single byte range (fall back to 200 OK)
+     */
+    private function parseByteRange(string $rangeHeader, int $totalSize)
+    {
+        if (!preg_match('/^\s*bytes\s*=\s*(\d*)-(\d*)\s*$/i', $rangeHeader, $m)) {
+            return null; // multi-range or non-byte unit: serve full 200 OK
+        }
+        $startStr = $m[1];
+        $endStr = $m[2];
+        if ($startStr === '' && $endStr === '') {
+            return false;
+        }
+        if ($startStr === '') {
+            // Suffix range: last N bytes
+            $suffix = (int) $endStr;
+            if ($suffix <= 0) {
+                return false;
+            }
+            $start = max(0, $totalSize - $suffix);
+            $end = $totalSize - 1;
+        } else {
+            $start = (int) $startStr;
+            $end = ($endStr === '') ? ($totalSize - 1) : min((int) $endStr, $totalSize - 1);
+            if ($start >= $totalSize || $start > $end) {
+                return false;
+            }
+        }
+        return [$start, $end];
     }
 
     /**

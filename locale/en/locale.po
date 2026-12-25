@@ -97,6 +97,12 @@ msgstr "Public base URL (for redirect mode)"
 msgid "plugins.generic.s3Storage.behavior.publicBaseUrl.description"
 msgstr "The URL the bucket is published on, e.g. https://cdn.example.com or the bucket's r2.dev address. Files of published articles are redirected there so downloads do not use the hosting's bandwidth. Leave empty to always proxy."
 
+msgid "plugins.generic.s3Storage.behavior.fullTextIndexing"
+msgstr "Enable full-text file search indexing (optional)"
+
+msgid "plugins.generic.s3Storage.behavior.fullTextIndexing.description"
+msgstr "Disabled by default. When enabled, offloaded PDF/HTML/TXT files with a configured OJS parser are temporarily downloaded to the system temp directory for full-text indexing and immediately deleted afterwards. Metadata search always works even when disabled."
+
 msgid "plugins.generic.s3Storage.migrate.title"
 msgstr "Migrate existing files"
 
@@ -135,6 +141,15 @@ msgstr "Errors"
 
 msgid "plugins.generic.s3Storage.migrate.deleteLocal"
 msgstr "Delete local files after a verified upload"
+
+msgid "plugins.generic.s3Storage.migrate.deleteLocal.confirm"
+msgstr "WARNING: When enabled, migration will permanently delete local copies in files_dir after verifying MD5/size in the bucket. Make sure you have a verified backup first. Enable this option?"
+
+msgid "plugins.generic.s3Storage.migrate.deleteConfirm"
+msgstr "Delete local files is enabled. Verified local files will be permanently removed from this server during migration. Continue?"
+
+msgid "plugins.generic.s3Storage.migrate.resetConfirm"
+msgstr "Reset migration progress back to the beginning? This does not delete any files in your bucket."
 
 msgid "plugins.generic.s3Storage.migrate.batchSize"
 msgstr "Files per batch"

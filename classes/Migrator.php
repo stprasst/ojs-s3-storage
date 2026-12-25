@@ -49,13 +49,17 @@ class Migrator
     /** @var bool remove local files after a verified upload */
     private bool $deleteLocal;
 
-    public function __construct(S3Client $client, string $filesDir, bool $deleteLocal = false)
+    /** @var bool simulate migration without writing to S3 or deleting local files */
+    private bool $dryRun;
+
+    public function __construct(S3Client $client, string $filesDir, bool $deleteLocal = false, bool $dryRun = false)
     {
         $this->client = $client;
         $this->filesDir = rtrim($filesDir, '/\\');
         $resolved = realpath($this->filesDir);
         $this->filesDirReal = rtrim(str_replace('\\', '/', $resolved !== false ? $resolved : $this->filesDir), '/');
         $this->deleteLocal = $deleteLocal;
+        $this->dryRun = $dryRun;
     }
 
     /**
@@ -121,29 +125,58 @@ class Migrator
                         }
                     }
                     $localSize = (int) filesize($localPath);
-                    if ($remote === null || (int) $remote['size'] !== $localSize) {
-                        $stream = @fopen($localPath, 'rb');
-                        if ($stream === false) {
-                            throw new S3Exception('unable to open local file for reading');
+                    $alreadyValidInCloud = false;
+                    if ($remote !== null && (int) $remote['size'] === $localSize) {
+                        // For single-part objects with a standard 32-hex MD5 ETag,
+                        // double-check the checksum before skipping upload / deleting local.
+                        if ($localSize < S3Client::MULTIPART_THRESHOLD
+                            && preg_match('/^[a-f0-9]{32}$/i', (string) ($remote['etag'] ?? ''))) {
+                            $localMd5 = @md5_file($localPath);
+                            $alreadyValidInCloud = ($localMd5 !== false
+                                && strtolower($remote['etag']) === strtolower($localMd5));
+                        } else {
+                            $alreadyValidInCloud = true;
                         }
-                        try {
-                            $this->client->putObject($path, $stream, $localSize, $mimeType);
-                        } finally {
-                            if (is_resource($stream)) {
-                                fclose($stream);
+                    }
+
+                    if (!$alreadyValidInCloud) {
+                        if ($this->dryRun) {
+                            $state[self::STATE_UPLOADED]++;
+                        } else {
+                            $localMd5 = ($localSize < S3Client::MULTIPART_THRESHOLD) ? @md5_file($localPath) : false;
+                            $stream = @fopen($localPath, 'rb');
+                            if ($stream === false) {
+                                throw new S3Exception('unable to open local file for reading');
                             }
+                            try {
+                                $etag = $this->client->putObject($path, $stream, $localSize, $mimeType);
+                            } finally {
+                                if (is_resource($stream)) {
+                                    fclose($stream);
+                                }
+                            }
+                            // Verify integrity: prefer MD5 ETag check for single-part
+                            // uploads (saves a redundant HEAD round-trip + checks content),
+                            // fall back to HEAD size check for multipart or SSE-KMS objects.
+                            if ($localMd5 !== false && preg_match('/^[a-f0-9]{32}$/i', $etag)) {
+                                if (strtolower($etag) !== strtolower($localMd5)) {
+                                    throw new S3Exception('ETag/MD5 checksum mismatch after upload');
+                                }
+                            } else {
+                                $head = $this->client->headObject($path, false);
+                                if ((int) $head['size'] !== $localSize) {
+                                    throw new S3Exception('size mismatch after upload');
+                                }
+                            }
+                            $state[self::STATE_UPLOADED]++;
                         }
-                        // verify size after upload
-                        $head = $this->client->headObject($path, false);
-                        if ((int) $head['size'] !== $localSize) {
-                            throw new S3Exception('size mismatch after upload');
-                        }
-                        $state[self::STATE_UPLOADED]++;
                     } else {
                         $state[self::STATE_IN_CLOUD]++;
                     }
                     if ($this->deleteLocal) {
-                        $this->deleteLocalFile($localPath);
+                        if (!$this->dryRun) {
+                            $this->deleteLocalFile($localPath);
+                        }
                         $state[self::STATE_LOCAL_DELETED]++;
                     }
                 } catch (S3Exception $e) {

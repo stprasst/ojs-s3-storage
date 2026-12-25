@@ -43,6 +43,7 @@ class SettingsForm extends Form
         'offloadEnabled' => 'bool',
         'serveMode' => 'string',
         'publicBaseUrl' => 'string',
+        'fullTextIndexing' => 'bool',
         'deleteLocalAfterUpload' => 'bool',
         'migrateBatchSize' => 'int',
         'verifySsl' => 'bool',
@@ -152,6 +153,7 @@ class SettingsForm extends Form
         $this->_data['region'] ??= 'auto';
         $this->_data['usePathStyle'] ??= true;
         $this->_data['serveMode'] ??= 'proxy';
+        $this->_data['fullTextIndexing'] ??= false;
         $this->_data['migrateBatchSize'] ??= 25;
         $this->_data['verifySsl'] ??= true;
     }

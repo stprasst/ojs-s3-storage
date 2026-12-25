@@ -97,6 +97,12 @@ msgstr "URL basis publik (untuk mode redirect)"
 msgid "plugins.generic.s3Storage.behavior.publicBaseUrl.description"
 msgstr "URL tempat bucket dipublikasikan, mis. https://cdn.example.com atau alamat r2.dev bucket. File artikel yang sudah terbit dialihkan ke sana sehingga unduhan tidak memakai bandwidth hosting. Kosongkan untuk selalu proxy."
 
+msgid "plugins.generic.s3Storage.behavior.fullTextIndexing"
+msgstr "Aktifkan pengindeksan pencarian teks penuh file (opsional)"
+
+msgid "plugins.generic.s3Storage.behavior.fullTextIndexing.description"
+msgstr "Nonaktif secara default. Bila diaktifkan, file PDF/HTML/TXT yang memiliki parser aktif di OJS akan diunduh sementara ke folder temp sistem untuk diindeks lalu langsung dihapus. Pencarian metadata (judul, abstrak, penulis, kata kunci) selalu aktif meskipun opsi ini dimatikan."
+
 msgid "plugins.generic.s3Storage.migrate.title"
 msgstr "Migrasi file yang sudah ada"
 
@@ -135,6 +141,15 @@ msgstr "Galat"
 
 msgid "plugins.generic.s3Storage.migrate.deleteLocal"
 msgstr "Hapus file lokal setelah unggah terverifikasi"
+
+msgid "plugins.generic.s3Storage.migrate.deleteLocal.confirm"
+msgstr "PERINGATAN: Bila diaktifkan, migrasi akan menghapus salinan lokal di files_dir secara permanen setelah MD5/ukuran terverifikasi di bucket. Pastikan Anda sudah memiliki backup yang valid. Aktifkan opsi ini?"
+
+msgid "plugins.generic.s3Storage.migrate.deleteConfirm"
+msgstr "Opsi hapus file lokal sedang aktif. Salinan lokal yang sudah terverifikasi akan dihapus permanen dari server selama migrasi. Lanjutkan?"
+
+msgid "plugins.generic.s3Storage.migrate.resetConfirm"
+msgstr "Atur ulang progres migrasi dari awal? Tindakan ini tidak menghapus file apa pun di bucket Anda."
 
 msgid "plugins.generic.s3Storage.migrate.batchSize"
 msgstr "File per batch"

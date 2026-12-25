@@ -148,9 +148,17 @@ class S3Adapter implements FilesystemAdapter
     public function deleteDirectory(string $path): void
     {
         $prefix = $this->normalizeDirPrefix($path);
+        if ($prefix === '') {
+            // Safety guard: never allow wiping the entire bucket root.
+            throw UnableToDeleteFile::atLocation($path, 'Refusing to delete the bucket root directory.');
+        }
         try {
-            foreach ($this->client->listKeys($prefix) as $object) {
-                $this->client->deleteObject($object['key']);
+            $keys = array_map(
+                fn (array $object): string => $object['key'],
+                $this->client->listKeys($prefix)
+            );
+            if (!empty($keys)) {
+                $this->client->deleteObjects($keys);
             }
         } catch (S3Exception $e) {
             throw UnableToDeleteFile::atLocation($path, $e->getMessage());

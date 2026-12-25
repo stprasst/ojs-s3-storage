@@ -112,8 +112,22 @@
 			{rdelim});
 		{rdelim}
 
+		// Confirm before enabling permanent local file deletion.
+		field('deleteLocalAfterUpload').on('change', function() {ldelim}
+			if ($(this).is(':checked')) {ldelim}
+				if (!window.confirm('{translate|escape:"javascript" key="plugins.generic.s3Storage.migrate.deleteLocal.confirm"}')) {ldelim}
+					$(this).prop('checked', false);
+				{rdelim}
+			{rdelim}
+		{rdelim});
+
 		$('#s3StorageMigrateBtn').on('click', function() {ldelim}
 			if (migrating) {ldelim} return false; {rdelim}
+			if (field('deleteLocalAfterUpload').is(':checked')) {ldelim}
+				if (!window.confirm('{translate|escape:"javascript" key="plugins.generic.s3Storage.migrate.deleteConfirm"}')) {ldelim}
+					return false;
+				{rdelim}
+			{rdelim}
 			setMigrating(true);
 			$('#s3StorageMigrateStatus').text('{translate|escape:"javascript" key="plugins.generic.s3Storage.migrate.running"}');
 			$('#s3StorageErrors').hide();
@@ -123,6 +137,9 @@
 
 		$('#s3StorageMigrateResetBtn').on('click', function() {ldelim}
 			if (migrating) {ldelim} return false; {rdelim}
+			if (!window.confirm('{translate|escape:"javascript" key="plugins.generic.s3Storage.migrate.resetConfirm"}')) {ldelim}
+				return false;
+			{rdelim}
 			var url = '{url router=\PKP\core\PKPApplication::ROUTE_COMPONENT op="manage" category="generic" plugin=$pluginName verb="migrateReset"}';
 			$.post(url, {ldelim} 'csrfToken': $('#s3StorageCsrf').val() {rdelim}, function() {ldelim}
 				$('#s3StorageProgressBar').css('width', '0%');
@@ -190,6 +207,10 @@
 				{fbvElement type="text" id="s3StoragePublicBaseUrl" name="publicBaseUrl" value=$publicBaseUrl label="plugins.generic.s3Storage.behavior.publicBaseUrl" maxlength="255" size=$fbvStyles.size.LARGE}
 				<p class="description">{translate key="plugins.generic.s3Storage.behavior.publicBaseUrl.description"}</p>
 			{/fbvFormSection}
+			{fbvFormSection list=true}
+				{fbvElement type="checkbox" id="s3StorageFullText" name="fullTextIndexing" value="1" checked=$fullTextIndexing label="plugins.generic.s3Storage.behavior.fullTextIndexing"}
+			{/fbvFormSection}
+			<p class="description">{translate key="plugins.generic.s3Storage.behavior.fullTextIndexing.description"}</p>
 			{fbvFormSection list=true}
 				{fbvElement type="checkbox" id="s3StorageDeleteLocal" name="deleteLocalAfterUpload" value="1" checked=$deleteLocalAfterUpload label="plugins.generic.s3Storage.migrate.deleteLocal"}
 			{/fbvFormSection}

@@ -33,6 +33,18 @@ class S3Client
     /** part size for multipart uploads */
     public const PART_SIZE = 16 * 1024 * 1024;
 
+    /** maximum automatic retries for transient S3 / transport errors */
+    public const MAX_RETRIES = 2;
+
+    /** max keys per S3 DeleteObjects batch request */
+    public const DELETE_BATCH_SIZE = 1000;
+
+    /** HTTP statuses safe to retry with backoff */
+    private const RETRYABLE_HTTP_STATUSES = [429, 500, 502, 503, 504];
+
+    /** cURL error codes considered transient network glitches */
+    private const RETRYABLE_CURL_ERRNOS = [6, 7, 18, 28, 35, 52, 55, 56];
+
     /** @var string endpoint as scheme://host[:port], no trailing slash */
     private string $endpoint;
 
@@ -278,19 +290,23 @@ class S3Client
     }
 
     /**
-     * Stream an object to the client as an HTTP response. Headers must
-     * already have been sent by the caller.
+     * Stream an object (or byte range) to the client as an HTTP response.
+     * Headers must already have been sent by the caller.
      */
-    public function passthroughObject(string $key): void
+    public function passthroughObject(string $key, ?string $rangeHeader = null): void
     {
-        $this->send('GET', $key, [], [
+        $options = [
             'writeCallback' => function ($ch, string $data): int {
                 echo $data;
                 flush();
                 return strlen($data);
             },
             'noTimeout' => true,
-        ]);
+        ];
+        if ($rangeHeader !== null && $rangeHeader !== '') {
+            $options['extraSignedHeaders'] = ['range' => $rangeHeader];
+        }
+        $this->send('GET', $key, [], $options);
     }
 
     /**
@@ -300,6 +316,61 @@ class S3Client
     {
         unset($this->headCache[$this->applyPrefix($key)]);
         $this->send('DELETE', $key, []);
+    }
+
+    /**
+     * Batch-delete multiple objects using S3 DeleteObjects (up to 1,000 keys
+     * per HTTP POST). Much faster than deleting one object at a time.
+     *
+     * @param array<int, string> $keys keys relative to the configured prefix
+     *
+     * @return int number of keys deleted
+     */
+    public function deleteObjects(array $keys): int
+    {
+        $cleanKeys = [];
+        foreach ($keys as $key) {
+            $k = ltrim((string) $key, '/');
+            if ($k !== '') {
+                $cleanKeys[] = $k;
+            }
+        }
+        if (empty($cleanKeys)) {
+            return 0;
+        }
+
+        $deleted = 0;
+        foreach (array_chunk($cleanKeys, self::DELETE_BATCH_SIZE) as $chunk) {
+            $xml = '<?xml version="1.0" encoding="UTF-8"?><Delete><Quiet>true</Quiet>';
+            foreach ($chunk as $k) {
+                $fullKey = $this->applyPrefix($k);
+                unset($this->headCache[$fullKey]);
+                $xml .= '<Object><Key>' . htmlspecialchars($fullKey, ENT_XML1 | ENT_QUOTES, 'UTF-8') . '</Key></Object>';
+            }
+            $xml .= '</Delete>';
+
+            $r = $this->send('POST', '', ['delete' => ''], [
+                'body' => $xml,
+                'contentType' => 'application/xml',
+                'payloadHash' => hash('sha256', $xml),
+                'extraSignedHeaders' => [
+                    'content-md5' => base64_encode(md5($xml, true)),
+                ],
+            ]);
+
+            if (preg_match('#<Error>(.*?)</Error>#s', $r['body'], $m)) {
+                $errKey = $this->xmlValue($m[1], 'Key');
+                $errCode = $this->xmlValue($m[1], 'Code');
+                $errMsg = $this->xmlValue($m[1], 'Message');
+                throw new S3Exception(
+                    "Batch delete failed for \"{$errKey}\" [{$errCode}]: {$errMsg}",
+                    (int) $r['status'],
+                    $errCode
+                );
+            }
+            $deleted += count($chunk);
+        }
+        return $deleted;
     }
 
     /**
@@ -477,7 +548,8 @@ class S3Client
     }
 
     /**
-     * Sign and send a request via cURL.
+     * Sign and send a request via cURL with automatic exponential backoff
+     * retry on transient S3 / network errors.
      *
      * @param array $options contentType, uploadStream, uploadSize, body,
      *  extraSignedHeaders, payloadHash, writeCallback, noTimeout
@@ -485,6 +557,66 @@ class S3Client
      * @return array{status:int,headers:array<string,string>,body:string}
      */
     private function send(string $method, string $key, array $query = [], array $options = []): array
+    {
+        $uploadInitialOffset = null;
+        if (isset($options['uploadStream']) && is_resource($options['uploadStream'])) {
+            $meta = stream_get_meta_data($options['uploadStream']);
+            if (!empty($meta['seekable'])) {
+                $pos = ftell($options['uploadStream']);
+                $uploadInitialOffset = ($pos !== false) ? $pos : 0;
+            }
+        }
+
+        $attempt = 0;
+        while (true) {
+            $bytesStreamed = 0;
+            try {
+                return $this->sendOnce($method, $key, $query, $options, $bytesStreamed);
+            } catch (S3Exception $e) {
+                $canRetry = $attempt < self::MAX_RETRIES
+                    && $bytesStreamed === 0
+                    && $this->isRetryableError($e);
+
+                if ($canRetry && isset($options['uploadStream'])) {
+                    if ($uploadInitialOffset === null
+                        || !is_resource($options['uploadStream'])
+                        || fseek($options['uploadStream'], $uploadInitialOffset) !== 0) {
+                        $canRetry = false;
+                    }
+                }
+
+                if (!$canRetry) {
+                    throw $e;
+                }
+
+                // Exponential backoff: 250ms, then 750ms
+                usleep((int) (250000 * (3 ** $attempt)));
+                $attempt++;
+            }
+        }
+    }
+
+    /**
+     * Determine whether an S3Exception represents a transient error safe to retry.
+     */
+    private function isRetryableError(S3Exception $e): bool
+    {
+        $status = $e->getStatus();
+        if (in_array($status, self::RETRYABLE_HTTP_STATUSES, true)) {
+            return true;
+        }
+        if ($status === 0 && preg_match('/\(cURL (\d+)\)/', $e->getMessage(), $m)) {
+            return in_array((int) $m[1], self::RETRYABLE_CURL_ERRNOS, true);
+        }
+        return false;
+    }
+
+    /**
+     * Perform a single signed HTTP request via cURL.
+     *
+     * @return array{status:int,headers:array<string,string>,body:string}
+     */
+    private function sendOnce(string $method, string $key, array $query, array $options, int &$bytesStreamed): array
     {
         $amzDate = gmdate('Ymd\THis\Z');
         $payloadHash = $options['payloadHash']
@@ -569,10 +701,12 @@ class S3Client
             return $len;
         };
         $writeCallback = $options['writeCallback'] ?? null;
-        $bodyFn = function ($ch, string $data) use (&$body, &$responseHeaders, $writeCallback): int {
+        $bodyFn = function ($ch, string $data) use (&$body, &$responseHeaders, &$bytesStreamed, $writeCallback): int {
             $status = (int) ($responseHeaders['__status'] ?? 0);
             if ($writeCallback !== null && $status >= 200 && $status < 300) {
-                return $writeCallback($ch, $data);
+                $written = $writeCallback($ch, $data);
+                $bytesStreamed += $written;
+                return $written;
             }
             $body .= $data;
             return strlen($data);

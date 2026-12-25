@@ -25,7 +25,7 @@ A **zero-dependency** generic site-wide plugin for **Open Journal Systems (OJS) 
   - [MinIO (Self-Hosted)](#6-minio-self-hosted)
 - [Serving Modes & PDF.js CORS Setup](#serving-modes--pdfjs-cors-setup)
 - [Safe Production Go-Live Checklist](#safe-production-go-live-checklist)
-- [Migration Tuning](#migration-tuning)
+- [Migration Tuning & CLI Migrator](#migration-tuning--cli-migrator)
 - [Security & Backup](#security--backup)
 - [Limitations](#limitations)
 - [Troubleshooting](#troubleshooting)
@@ -41,11 +41,12 @@ A **zero-dependency** generic site-wide plugin for **Open Journal Systems (OJS) 
 - **Zero core modifications** — Uses official PKP hooks (`File::adapter`, `File::download`, `Decision::validate`, and `ArticleSearchIndex::submissionFileChanged`), keeping OJS upgrades safe.
 - **Zero external dependencies** — Includes a built-in AWS Signature Version 4 client (`S3Client`) written in pure PHP + `ext-curl` (no AWS SDK, no Composer install required).
 - **Editorial decision email attachments supported** — Automatically stages offloaded submission files just-in-time via `Decision::validate` when an editor attaches them to a decision email, then removes the temporary local copy at request shutdown.
-- **Three serving modes** — Choose between `proxy`, **short-lived `presigned` URL redirect** (keeps bucket 100% private while offloading hosting bandwidth), or public `redirect` (strictly scoped to published open-access galleys).
-- **Resumable batch migrator** — Built-in migration panel in Settings uploads existing local files in configurable batches, preserves MIME types, verifies object size, and optionally removes verified local copies.
+- **Three serving modes** — Choose between `proxy` (with **ETag/`304 Not Modified`** caching and **HTTP `Range` / `206 Partial Content`** streaming for fast PDF.js loading), **short-lived `presigned` URL redirect** (keeps bucket 100% private while offloading hosting bandwidth), or public `redirect` (strictly scoped to published open-access galleys).
+- **Resumable web & CLI migrator** — Migrate existing files via the Admin UI or `tools/migrate.php` (SSH/CLI for large journals) with **MD5 ETag integrity verification**, MIME-type preservation, `--dry-run`, and confirmation-guarded local cleanup.
+- **Optional full-text search indexing** — Disabled by default; toggleable in Settings to temporarily stream supported PDF/HTML/TXT files into `sys_get_temp_dir()`, run OJS's `SearchFileParser`, and delete the temp file immediately per file.
 - **Large file support** — Files ≥ 64 MB automatically use S3 Multipart Upload in 16 MB chunks, keeping PHP memory usage low.
-- **Hardened security** — Site-admin-only management, POST-enforced constant-time CSRF checks, AES-256-GCM encryption at rest for `secretAccessKey`, SSRF endpoint/protocol validation, path-traversal protection, and `X-Content-Type-Options: nosniff`.
-- **Performance optimized** — Persistent cURL handle reuse (HTTP Keep-Alive & TLS session reuse) and per-request `HEAD` metadata caching.
+- **Hardened security** — Site-admin-only management, POST-enforced constant-time CSRF checks, AES-256-GCM encryption at rest for `secretAccessKey`, SSRF endpoint/protocol validation, path-traversal protection, bucket-root delete protection, and `X-Content-Type-Options: nosniff`.
+- **Performance & reliability optimized** — Persistent cURL Keep-Alive / TLS session reuse, automatic exponential backoff retry on transient `429`/`5xx`/network errors, per-request `HEAD` cache, and S3 batch `DeleteObjects` (up to 1,000 keys per request).
 - **Bilingual UI** — Full English (`en`) and Indonesian (`id`) translations included.
 
 ---
@@ -83,7 +84,7 @@ The following small directories remain local because OJS core reads them directl
 
 ### Option 1: Install via OJS Plugin Upload (Recommended)
 
-1. Download the `s3Storage-v1.1.0.tar.gz` release archive from the **Releases** page.
+1. Download the `s3Storage-v1.2.0.tar.gz` release archive from the **Releases** page.
 2. Log in to OJS as a **Site Administrator**.
 3. Go to **Administration → Site Settings → Plugins → Installed Plugins → Upload A New Plugin**.
 4. Upload the `.tar.gz` archive and confirm installation.
@@ -124,7 +125,8 @@ Open **Administration → Site Settings → Plugins → S3 Object Storage → Se
 | **Store new files in bucket (offload)** | Master switch activating `File::adapter` and `File::download`. Enable **last**, after testing connection and migrating existing files. |
 | **Serving mode** | `proxy` (default), `presigned` (recommended for saving bandwidth on a private bucket), or `redirect` (public URL for published open-access galleys only). |
 | **Public base URL** | Used **only** by `redirect` mode. Public bucket/CDN base URL (`keyPrefix` is appended automatically). |
-| **Delete local files after verified upload** | Removes local copy + empty parent folders during migration once object size is verified in the bucket. Keep unchecked on your first pass. |
+| **Enable full-text file search indexing** | Optional (default **OFF**). When enabled, downloads supported PDF/HTML/TXT files temporarily into `sys_get_temp_dir()` for OJS full-text search indexing and deletes them immediately afterwards. |
+| **Delete local files after verified upload** | Removes local copy + empty parent folders during migration once MD5 ETag / size is verified in the bucket (requires confirmation). Keep unchecked on your first pass. |
 | **Files per batch** | Number of files processed per AJAX migration request (default `25`, max `500`). |
 
 ---
@@ -330,12 +332,31 @@ Follow these steps in order to avoid downtime or broken downloads:
 
 ---
 
-## Migration Tuning
+## Migration Tuning & CLI Migrator
 
 - **Shared hosting / cPanel**: Set **Files per batch** to `10–25` and ensure `max_execution_time >= 60`.
-- **VPS / Dedicated server**: `50–100` files per batch runs significantly faster (persistent cURL keep-alive reuses the TLS connection across every file in the batch).
+- **VPS / Dedicated server**: `50–100` files per batch runs significantly faster (persistent cURL keep-alive reuses the TLS connection across every file in the batch, and single-part uploads verify integrity via MD5 ETag with zero extra `HEAD` call).
 - **Large files (≥ 64 MB)**: Automatically uploaded via S3 Multipart Upload in 16 MB chunks, safe even with modest PHP `memory_limit`.
 - **Interruptions**: Safe to close the tab or retry on network hiccups — clicking **Start migration** resumes from the last processed `file_id`.
+
+### CLI Migrator (`tools/migrate.php`)
+
+For large journals (10,000+ files / multi-GB archives), run the CLI migrator over SSH (`tmux`/`screen`) to avoid web-server and proxy timeouts. It shares the same resumable `migrationState` as the web UI:
+
+```bash
+# Check current migration progress
+php plugins/generic/s3Storage/tools/migrate.php --status
+
+# Dry-run preview (does not upload or delete anything)
+php plugins/generic/s3Storage/tools/migrate.php --dry-run
+
+# Migrate all files in batches of 100 (keeps local copies)
+php plugins/generic/s3Storage/tools/migrate.php --batch=100 --no-delete-local
+
+# Second pass: verify existing bucket objects (MD5/size) and delete local copies
+# (prompts interactively for "yes" confirmation unless --yes is passed)
+php plugins/generic/s3Storage/tools/migrate.php --reset --batch=100 --delete-local
+```
 
 ---
 
@@ -351,7 +372,7 @@ Follow these steps in order to avoid downtime or broken downloads:
 
 ## Limitations
 
-- **Full-text file search indexing**: OJS's built-in PDF/DOC text extraction reads files directly from local disk, so `ArticleSearchIndex::submissionFileChanged` is skipped while offload is active. Metadata search (title, abstract, authors, keywords) continues to work normally.
+- **Full-text file search indexing (disabled by default)**: Because full-text extraction requires downloading files temporarily from S3, it is turned **OFF** by default to avoid extra egress/CPU. You can enable **Enable full-text file search indexing** in plugin Settings if you want OJS to index text inside PDF/HTML/TXT files (metadata search always works regardless).
 - **Issue galleys & library files**: Remain on local disk (see [What Intentionally Stays on Local Disk](#what-intentionally-stays-on-local-disk)).
 
 ---
@@ -378,10 +399,10 @@ OJS's **Upload A New Plugin** installer requires a `.tar.gz` archive whose top-l
 To build an OJS-ready release archive:
 
 ```bash
-git archive --format=tar.gz --prefix=s3Storage/ -o s3Storage-v1.1.0.tar.gz HEAD
+git archive --format=tar.gz --prefix=s3Storage/ -o s3Storage-v1.2.0.tar.gz HEAD
 ```
 
-Attach `s3Storage-v1.1.0.tar.gz` as a release asset on GitHub Releases.
+Attach `s3Storage-v1.2.0.tar.gz` as a release asset on GitHub Releases.
 
 ---
 
@@ -392,12 +413,14 @@ s3Storage/
 ├── S3StoragePlugin.php        # Main site-wide GenericPlugin (hooks, settings, serving, encryption)
 ├── version.xml                # OJS plugin version descriptor (sitewide, lazy-load)
 ├── classes/
-│   ├── S3Client.php           # Dependency-free AWS SigV4 S3-compatible client (cURL)
+│   ├── S3Client.php           # Dependency-free AWS SigV4 S3-compatible client (cURL + retry + batch delete)
 │   ├── S3Exception.php        # Transport and S3 API error exception
 │   ├── S3Adapter.php          # League Flysystem v3 FilesystemAdapter
-│   ├── Migrator.php           # Resumable batch local-to-bucket migrator
+│   ├── Migrator.php           # Resumable batch local-to-bucket migrator (MD5 ETag verified)
 │   └── form/
 │       └── SettingsForm.php   # Site-level configuration & validation form
+├── tools/
+│   └── migrate.php            # CLI migrator for large journals (with --dry-run & delete confirmation)
 ├── templates/
 │   └── settingsForm.tpl       # Smarty FBV settings & migration UI
 ├── locale/
