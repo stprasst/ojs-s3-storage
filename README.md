@@ -6,6 +6,9 @@
 [![Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(cURL%20only)-brightgreen.svg)](#requirements)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
+> **Branch `main` (OJS 3.4.x+ / Flysystem v3 / PHP ≥ 8.0)**
+> Using **OJS 3.3.x** (PHP 7.4–8.5)? Switch to the [`stable-3_3_0`](https://github.com/stprasst/ojs-s3-storage/tree/stable-3_3_0) branch and download `s3Storage-*-ojs33.tar.gz` from [Releases](https://github.com/stprasst/ojs-s3-storage/releases).
+
 A **zero-dependency** generic site-wide plugin for **Open Journal Systems (OJS) 3.4.x+** that stores submission files (manuscripts, review files, galleys, etc.) in any **S3-compatible object storage** — including **Amazon S3**, **Cloudflare R2**, **Wasabi**, **DigitalOcean Spaces**, **Backblaze B2**, and self-hosted **MinIO** — without modifying any OJS core files.
 
 ---
