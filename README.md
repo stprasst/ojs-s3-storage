@@ -1,13 +1,14 @@
 # OJS S3 Object Storage Plugin (`s3Storage`)
 
 [![CI](https://github.com/stprasst/ojs-s3-storage/actions/workflows/ci.yml/badge.svg)](https://github.com/stprasst/ojs-s3-storage/actions/workflows/ci.yml)
-[![OJS Compatibility](https://img.shields.io/badge/OJS-3.4.x%2B-blue.svg)](https://pkp.sfu.ca/software/ojs/)
+[![OJS Compatibility](https://img.shields.io/badge/OJS-3.4.x-blue.svg)](https://pkp.sfu.ca/software/ojs/)
 [![PHP Version](https://img.shields.io/badge/PHP-%3E%3D%208.0-777BB4.svg)](https://www.php.net/)
 [![Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(cURL%20only)-brightgreen.svg)](#requirements)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
-> **Branch `main` (OJS 3.4.x+ / Flysystem v3 / PHP ≥ 8.0)**
-> Using **OJS 3.3.x** (PHP 7.4–8.5)? Switch to the [`stable-3_3_0`](https://github.com/stprasst/ojs-s3-storage/tree/stable-3_3_0) branch and download `s3Storage-*-ojs33.tar.gz` from [Releases](https://github.com/stprasst/ojs-s3-storage/releases).
+> **Branch `main` (OJS 3.4.x / Flysystem v3 / PHP 8.0–8.4)** — See [CHANGELOG.md](CHANGELOG.md) for release history.
+> Using **OJS 3.5.x** (PHP ≥ 8.2)? Switch to [`stable-3_5_0`](https://github.com/stprasst/ojs-s3-storage/tree/stable-3_5_0) (`s3Storage-*-ojs35.tar.gz`).
+> Using **OJS 3.3.x** (PHP 7.4–8.5)? Switch to [`stable-3_3_0`](https://github.com/stprasst/ojs-s3-storage/tree/stable-3_3_0) (`s3Storage-*-ojs33.tar.gz`).
 
 A **zero-dependency** generic site-wide plugin for **Open Journal Systems (OJS) 3.4.x+** that stores submission files (manuscripts, review files, galleys, etc.) in any **S3-compatible object storage** — including **Amazon S3**, **Cloudflare R2**, **Wasabi**, **DigitalOcean Spaces**, **Backblaze B2**, and self-hosted **MinIO** — without modifying any OJS core files.
 
@@ -91,7 +92,7 @@ The following small directories remain local because OJS core reads them directl
 
 ### Option 1: Install via OJS Plugin Upload (Recommended)
 
-1. Download the `s3Storage-v1.5.0.tar.gz` release archive from the **Releases** page.
+1. Download the `s3Storage-v1.5.1.tar.gz` release archive from the **Releases** page.
 2. Log in to OJS as a **Site Administrator**.
 3. Go to **Administration → Site Settings → Plugins → Installed Plugins → Upload A New Plugin**.
 4. Upload the `.tar.gz` archive and confirm installation.
@@ -447,10 +448,10 @@ OJS's **Upload A New Plugin** installer requires a `.tar.gz` archive whose top-l
 To build an OJS-ready release archive:
 
 ```bash
-git archive --format=tar.gz --prefix=s3Storage/ -o s3Storage-v1.5.0.tar.gz HEAD
+git archive --format=tar.gz --prefix=s3Storage/ -o s3Storage-v1.5.1.tar.gz HEAD
 ```
 
-Attach `s3Storage-v1.5.0.tar.gz` as a release asset on GitHub Releases *(pushing a `v*` tag also builds and publishes the `.tar.gz` and `.sha256` automatically via GitHub Actions; `.gitattributes` excludes `.github/` and `tests/` from the package)*.
+Attach `s3Storage-v1.5.1.tar.gz` as a release asset on GitHub Releases *(pushing a `v*` tag also builds and publishes the `.tar.gz` and `.sha256` automatically via GitHub Actions; `.gitattributes` excludes `.github/` and `tests/` from the package)*.
 
 ---
 
@@ -460,6 +461,8 @@ Attach `s3Storage-v1.5.0.tar.gz` as a release asset on GitHub Releases *(pushing
 s3Storage/
 ├── S3StoragePlugin.php        # Main site-wide GenericPlugin (hooks, settings, serving, encryption)
 ├── version.xml                # OJS plugin version descriptor (sitewide, lazy-load)
+├── scheduledTasks.xml         # Hourly AcronPlugin task descriptor for Active Backup auto-retry
+├── CHANGELOG.md               # Version release history & OJS branch compatibility matrix
 ├── classes/
 │   ├── S3Client.php           # Dependency-free AWS SigV4 S3-compatible client (cURL + retry + batch delete)
 │   ├── S3Exception.php        # Transport and S3 API error exception
@@ -467,6 +470,8 @@ s3Storage/
 │   ├── MirrorAdapter.php      # Local-first write-through Flysystem v3 adapter (Active Backup / Mirror mode)
 │   ├── Migrator.php           # Resumable batch migrator, verified local cleaner, and reverse restorer
 │   ├── StorageAuditor.php     # Bucket vs DB vs local disk health audit, CSV export, and orphan cleaner
+│   ├── tasks/
+│   │   └── MirrorRetryTask.php # Hourly OJS ScheduledTask auto-retrying failed Active Backup uploads
 │   └── form/
 │       └── SettingsForm.php   # Site-level configuration, CORS generator & validation form
 ├── tools/

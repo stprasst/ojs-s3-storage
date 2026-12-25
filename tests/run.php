@@ -305,6 +305,10 @@ test('StorageAuditor::formatBytes() and CLI tools exist', function () use ($root
     expect(is_file($root . '/tools/audit.php'), 'tools/audit.php exists');
     expect(is_file($root . '/tools/syncBuckets.php'), 'tools/syncBuckets.php exists');
     expect(is_file($root . '/classes/MirrorAdapter.php'), 'classes/MirrorAdapter.php exists');
+    expect(is_file($root . '/classes/tasks/MirrorRetryTask.php'), 'classes/tasks/MirrorRetryTask.php exists');
+    expect(is_file($root . '/CHANGELOG.md'), 'CHANGELOG.md exists');
+    $schedXml = simplexml_load_file($root . '/scheduledTasks.xml');
+    expect($schedXml !== false && (string) $schedXml->task['class'] === 'APP\\plugins\\generic\\s3Storage\\classes\\tasks\\MirrorRetryTask', 'scheduledTasks.xml valid');
 });
 
 test('S3Client honors configurable timeout and maxRetries bounds', function () {

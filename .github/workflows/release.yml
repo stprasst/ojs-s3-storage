@@ -56,6 +56,6 @@ jobs:
             gh release upload "${TAG}" "${ARCHIVE}" "${ARCHIVE}.sha256" --clobber
           else
             gh release create "${TAG}" "${ARCHIVE}" "${ARCHIVE}.sha256" \
-              --title "s3Storage ${TAG} (OJS 3.4+)" \
+              --title "s3Storage ${TAG} (OJS 3.4)" \
               --generate-notes
           fi

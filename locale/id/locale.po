@@ -396,3 +396,6 @@ msgstr "Bersihkan semua entri dari antrean backup gagal? File tetap aman di disk
 
 msgid "plugins.generic.s3Storage.mirror.cleared"
 msgstr "Antrean backup gagal telah dibersihkan."
+
+msgid "plugins.generic.s3Storage.task.mirrorRetry.name"
+msgstr "Coba Ulang Otomatis Active Backup S3 Object Storage"
