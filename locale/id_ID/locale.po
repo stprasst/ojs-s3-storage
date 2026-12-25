@@ -330,3 +330,9 @@ msgstr "Menghapus objek orphan dari bucket…"
 
 msgid "plugins.generic.s3Storage.audit.deletedOrphans"
 msgstr "Objek orphan terhapus"
+
+msgid "plugins.generic.s3Storage.audit.missingPublishedGalleys"
+msgstr "Galley terbit aktif yang hilang (kritis)"
+
+msgid "plugins.generic.s3Storage.audit.exportCsv"
+msgstr "Unduh CSV file hilang (dengan jurnal & judul)"

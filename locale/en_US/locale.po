@@ -330,3 +330,9 @@ msgstr "Deleting orphan objects from bucket…"
 
 msgid "plugins.generic.s3Storage.audit.deletedOrphans"
 msgstr "Deleted orphan objects"
+
+msgid "plugins.generic.s3Storage.audit.missingPublishedGalleys"
+msgstr "Missing active published galleys (critical)"
+
+msgid "plugins.generic.s3Storage.audit.exportCsv"
+msgstr "Download missing files CSV (with journal & title)"

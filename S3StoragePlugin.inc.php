@@ -312,13 +312,32 @@ class S3StoragePlugin extends GenericPlugin
 
                 $out = fopen('php://output', 'wb');
                 fwrite($out, "\xEF\xBB\xBF");
-                fputcsv($out, ['file_id', 'submission_id', 'file_stage', 'submission_status', 'path', 'reason']);
+                fputcsv($out, [
+                    'file_id',
+                    'journal_id',
+                    'journal_path',
+                    'journal_name',
+                    'submission_id',
+                    'article_title',
+                    'file_stage',
+                    'file_stage_name',
+                    'submission_status',
+                    'is_active_published_galley',
+                    'path',
+                    'reason',
+                ]);
                 foreach ($rows as $row) {
                     fputcsv($out, [
                         (int) $row['file_id'],
+                        (int) ($row['journal_id'] ?? 0),
+                        S3StorageMigrator::sanitizeCsvCell((string) ($row['journal_path'] ?? '')),
+                        S3StorageMigrator::sanitizeCsvCell((string) ($row['journal_name'] ?? '')),
                         (int) $row['submission_id'],
+                        S3StorageMigrator::sanitizeCsvCell((string) ($row['article_title'] ?? '')),
                         (int) $row['file_stage'],
+                        S3StorageMigrator::sanitizeCsvCell((string) ($row['file_stage_name'] ?? S3StorageAuditor::stageLabel((int) $row['file_stage']))),
                         S3StorageMigrator::sanitizeCsvCell((string) $row['submission_status']),
+                        !empty($row['is_active_published_galley']) ? 'yes' : 'no',
                         S3StorageMigrator::sanitizeCsvCell((string) $row['path']),
                         S3StorageMigrator::sanitizeCsvCell((string) $row['reason']),
                     ]);

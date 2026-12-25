@@ -11,8 +11,9 @@
  * @ingroup plugins_generic_s3Storage
  *
  * @brief Compares OJS 3.3's `files` table against local `files_dir` and the
- *  remote S3/R2 bucket to report storage usage, published missing files, full
- *  CSV error exports, and safe batch cleanup of orphan bucket objects.
+ *  remote S3/R2 bucket to report storage usage, missing active published
+ *  galleys (enriched with journal name & article title), full CSV audit
+ *  exports, and safe batch cleanup of orphan bucket objects.
  *  Compatible with PHP 7.4 through PHP 8.5.
  */
 
@@ -24,6 +25,24 @@ require_once __DIR__ . '/Migrator.inc.php';
 class S3StorageAuditor
 {
     public const SAMPLE_LIMIT = 100;
+
+    /** Standard PKP/OJS SubmissionFile stage ID -> human-readable label */
+    private const STAGE_LABELS = [
+        1 => 'public',
+        2 => 'submission',
+        3 => 'note',
+        4 => 'review_file',
+        5 => 'review_attachment',
+        6 => 'final',
+        9 => 'copyedit',
+        10 => 'galley_proof',
+        11 => 'production_ready',
+        12 => 'attachment',
+        13 => 'review_revision',
+        15 => 'revision',
+        17 => 'dependent',
+        18 => 'query',
+    ];
 
     private S3Client $client;
 
@@ -37,6 +56,14 @@ class S3StorageAuditor
         $this->filesDir = rtrim($filesDir, '/\\');
         $resolved = realpath($this->filesDir);
         $this->filesDirReal = rtrim(str_replace('\\', '/', $resolved !== false ? $resolved : $this->filesDir), '/');
+    }
+
+    public static function stageLabel(int $stage): string
+    {
+        if ($stage <= 0) {
+            return 'unlinked';
+        }
+        return self::STAGE_LABELS[$stage] ?? ('stage_' . $stage);
     }
 
     /**
@@ -59,6 +86,9 @@ class S3StorageAuditor
             $bucketTotalBytes += $size;
         }
 
+        $publishedStatus = defined('STATUS_PUBLISHED') ? STATUS_PUBLISHED : 3;
+        $activePublishedGalleyFileIds = $this->loadActivePublishedGalleyFileIds($publishedStatus);
+
         $referencedKeys = [];
         $dbTotalFiles = 0;
         $inBucketCount = 0;
@@ -67,10 +97,11 @@ class S3StorageAuditor
         $bothCount = 0;
         $missingEverywhereCount = 0;
         $missingPublishedCount = 0;
+        $missingPublishedGalleyCount = 0;
         $missingFiles = [];
+        $missingPublishedGalleys = [];
 
         $localDirExists = is_dir($this->filesDirReal);
-        $publishedStatus = defined('STATUS_PUBLISHED') ? STATUS_PUBLISHED : 3;
 
         $lastId = 0;
         while (true) {
@@ -85,6 +116,8 @@ class S3StorageAuditor
                     'f.path',
                     'sf.submission_id',
                     'sf.file_stage',
+                    's.context_id as journal_id',
+                    's.current_publication_id',
                     's.status as submission_status',
                 ]);
 
@@ -133,6 +166,8 @@ class S3StorageAuditor
                 }
 
                 $isPublished = ((int) ($row->submission_status ?? 0) === $publishedStatus);
+                $stage = $row->file_stage !== null ? (int) $row->file_stage : 0;
+                $isActiveGalley = isset($activePublishedGalleyFileIds[$fid]);
                 $isMissing = (!$inBucket && !$inLocal);
                 $missingIdx = null;
                 if ($isMissing) {
@@ -140,20 +175,34 @@ class S3StorageAuditor
                     if ($isPublished) {
                         $missingPublishedCount++;
                     }
+                    $entry = [
+                        'file_id' => $fid,
+                        'journal_id' => $row->journal_id !== null ? (int) $row->journal_id : 0,
+                        'journal_path' => '',
+                        'journal_name' => '',
+                        'submission_id' => $row->submission_id !== null ? (int) $row->submission_id : 0,
+                        'current_publication_id' => $row->current_publication_id !== null ? (int) $row->current_publication_id : 0,
+                        'article_title' => '',
+                        'file_stage' => $stage,
+                        'file_stage_name' => self::stageLabel($stage),
+                        'submission_status' => $isPublished
+                            ? 'published'
+                            : ($row->submission_id !== null ? 'unpublished' : 'unlinked'),
+                        'is_active_published_galley' => $isActiveGalley,
+                        'path' => $path,
+                        'reason' => $localDirExists
+                            ? 'missing both locally and in bucket'
+                            : 'local files_dir not found and missing in bucket',
+                    ];
+                    if ($isActiveGalley) {
+                        $missingPublishedGalleyCount++;
+                        if ($includeAllLists || count($missingPublishedGalleys) < self::SAMPLE_LIMIT) {
+                            $missingPublishedGalleys[] = $entry;
+                        }
+                    }
                     if ($includeAllLists || count($missingFiles) < self::SAMPLE_LIMIT) {
                         $missingIdx = count($missingFiles);
-                        $missingFiles[] = [
-                            'file_id' => $fid,
-                            'submission_id' => $row->submission_id !== null ? (int) $row->submission_id : 0,
-                            'file_stage' => $row->file_stage !== null ? (int) $row->file_stage : 0,
-                            'submission_status' => $isPublished
-                                ? 'published'
-                                : ($row->submission_id !== null ? 'unpublished' : 'unlinked'),
-                            'path' => $path,
-                            'reason' => $localDirExists
-                                ? 'missing both locally and in bucket'
-                                : 'local files_dir not found and missing in bucket',
-                        ];
+                        $missingFiles[] = $entry;
                     }
                 }
 
@@ -164,6 +213,9 @@ class S3StorageAuditor
                 ];
             }
         }
+
+        $missingFiles = $this->enrichWithJournalAndTitle($missingFiles);
+        $missingPublishedGalleys = $this->enrichWithJournalAndTitle($missingPublishedGalleys);
 
         $orphanCount = 0;
         $orphanBytes = 0;
@@ -196,6 +248,8 @@ class S3StorageAuditor
             'bothCount' => $bothCount,
             'missingEverywhereCount' => $missingEverywhereCount,
             'missingPublishedCount' => $missingPublishedCount,
+            'missingPublishedGalleyCount' => $missingPublishedGalleyCount,
+            'missingPublishedGalleys' => $missingPublishedGalleys,
             'missingFiles' => $missingFiles,
             'orphanCount' => $orphanCount,
             'orphanBytes' => $orphanBytes,
@@ -227,30 +281,44 @@ class S3StorageAuditor
                     $ids[] = (int) $err[0];
                 }
             }
-            $metaById = [];
             $publishedStatus = defined('STATUS_PUBLISHED') ? STATUS_PUBLISHED : 3;
+            $activeGalleyIds = $this->loadActivePublishedGalleyFileIds($publishedStatus);
+            $metaById = [];
             if (!empty($ids)) {
                 foreach (array_chunk(array_unique($ids), 500) as $chunk) {
                     $rows = Capsule::table('submission_files as sf')
                         ->leftJoin('submissions as s', 's.submission_id', '=', 'sf.submission_id')
                         ->whereIn('sf.file_id', $chunk)
-                        ->get(['sf.file_id', 'sf.submission_id', 'sf.file_stage', 's.status as submission_status']);
+                        ->get([
+                            'sf.file_id',
+                            'sf.submission_id',
+                            'sf.file_stage',
+                            's.context_id as journal_id',
+                            's.current_publication_id',
+                            's.status as submission_status',
+                        ]);
                     foreach ($rows as $r) {
                         $fid = (int) $r->file_id;
                         $isPub = ((int) ($r->submission_status ?? 0) === $publishedStatus);
+                        $stage = $r->file_stage !== null ? (int) $r->file_stage : 0;
                         if (!isset($metaById[$fid]) || $isPub) {
                             $metaById[$fid] = [
+                                'journal_id' => $r->journal_id !== null ? (int) $r->journal_id : 0,
                                 'submission_id' => $r->submission_id !== null ? (int) $r->submission_id : 0,
-                                'file_stage' => $r->file_stage !== null ? (int) $r->file_stage : 0,
+                                'current_publication_id' => $r->current_publication_id !== null ? (int) $r->current_publication_id : 0,
+                                'file_stage' => $stage,
+                                'file_stage_name' => self::stageLabel($stage),
                                 'submission_status' => $isPub
                                     ? 'published'
                                     : ($r->submission_id !== null ? 'unpublished' : 'unlinked'),
+                                'is_active_published_galley' => isset($activeGalleyIds[$fid]),
                             ];
                         }
                     }
                 }
             }
 
+            $extraRows = [];
             foreach ($storedErrors as $err) {
                 if (!is_array($err)) {
                     continue;
@@ -258,19 +326,37 @@ class S3StorageAuditor
                 $fid = (int) ($err[0] ?? 0);
                 $path = (string) ($err[1] ?? '');
                 $reason = (string) ($err[2] ?? 'unknown error');
+                if (isset($byFileId[$fid])) {
+                    $byFileId[$fid]['reason'] = $reason;
+                    continue;
+                }
                 $meta = $metaById[$fid] ?? [
+                    'journal_id' => 0,
                     'submission_id' => 0,
+                    'current_publication_id' => 0,
                     'file_stage' => 0,
+                    'file_stage_name' => 'unlinked',
                     'submission_status' => 'unlinked',
+                    'is_active_published_galley' => false,
                 ];
-                $byFileId[$fid] = [
+                $extraRows[] = [
                     'file_id' => $fid,
+                    'journal_id' => $meta['journal_id'],
+                    'journal_path' => '',
+                    'journal_name' => '',
                     'submission_id' => $meta['submission_id'],
+                    'current_publication_id' => $meta['current_publication_id'],
+                    'article_title' => '',
                     'file_stage' => $meta['file_stage'],
+                    'file_stage_name' => $meta['file_stage_name'],
                     'submission_status' => $meta['submission_status'],
+                    'is_active_published_galley' => $meta['is_active_published_galley'],
                     'path' => $path,
                     'reason' => $reason,
                 ];
+            }
+            foreach ($this->enrichWithJournalAndTitle($extraRows) as $row) {
+                $byFileId[(int) $row['file_id']] = $row;
             }
         }
 
@@ -325,6 +411,135 @@ class S3StorageAuditor
             }
         }
         return $bytes . ' B';
+    }
+
+    /**
+     * @return array<int, true>
+     */
+    private function loadActivePublishedGalleyFileIds(int $publishedStatus): array
+    {
+        $map = [];
+        $direct = Capsule::table('publication_galleys as pg')
+            ->join('publications as p', 'p.publication_id', '=', 'pg.publication_id')
+            ->join('submissions as s', 's.submission_id', '=', 'p.submission_id')
+            ->join('submission_files as sf', 'sf.submission_file_id', '=', 'pg.submission_file_id')
+            ->where('p.status', $publishedStatus)
+            ->where('s.status', $publishedStatus)
+            ->pluck('sf.file_id');
+        foreach ($direct as $fid) {
+            $map[(int) $fid] = true;
+        }
+        return $map;
+    }
+
+    private function enrichWithJournalAndTitle(array $items): array
+    {
+        if (empty($items)) {
+            return $items;
+        }
+
+        $journalIds = [];
+        $pubIds = [];
+        $subIdsWithoutPub = [];
+        foreach ($items as $it) {
+            if (!empty($it['journal_id'])) {
+                $journalIds[(int) $it['journal_id']] = true;
+            }
+            if (!empty($it['current_publication_id'])) {
+                $pubIds[(int) $it['current_publication_id']] = true;
+            } elseif (!empty($it['submission_id'])) {
+                $subIdsWithoutPub[(int) $it['submission_id']] = true;
+            }
+        }
+
+        $fallbackPubBySub = [];
+        if (!empty($subIdsWithoutPub)) {
+            foreach (array_chunk(array_keys($subIdsWithoutPub), 500) as $chunk) {
+                $rows = Capsule::table('publications')
+                    ->whereIn('submission_id', $chunk)
+                    ->orderBy('publication_id', 'desc')
+                    ->get(['submission_id', 'publication_id']);
+                foreach ($rows as $r) {
+                    $sid = (int) $r->submission_id;
+                    if (!isset($fallbackPubBySub[$sid])) {
+                        $fallbackPubBySub[$sid] = (int) $r->publication_id;
+                        $pubIds[(int) $r->publication_id] = true;
+                    }
+                }
+            }
+        }
+
+        $journalPaths = [];
+        $journalPrimaryLocale = [];
+        $journalNames = [];
+        if (!empty($journalIds)) {
+            $jids = array_keys($journalIds);
+            foreach (array_chunk($jids, 500) as $chunk) {
+                $jRows = Capsule::table('journals')
+                    ->whereIn('journal_id', $chunk)
+                    ->get(['journal_id', 'path', 'primary_locale']);
+                foreach ($jRows as $jr) {
+                    $jid = (int) $jr->journal_id;
+                    $journalPaths[$jid] = (string) ($jr->path ?? '');
+                    $journalPrimaryLocale[$jid] = (string) ($jr->primary_locale ?? '');
+                }
+
+                $jsRows = Capsule::table('journal_settings')
+                    ->whereIn('journal_id', $chunk)
+                    ->where('setting_name', 'name')
+                    ->get(['journal_id', 'locale', 'setting_value']);
+                foreach ($jsRows as $jsr) {
+                    $jid = (int) $jsr->journal_id;
+                    $val = trim((string) ($jsr->setting_value ?? ''));
+                    if ($val === '') {
+                        continue;
+                    }
+                    $loc = (string) ($jsr->locale ?? '');
+                    if (!isset($journalNames[$jid]) || $loc === ($journalPrimaryLocale[$jid] ?? '')) {
+                        $journalNames[$jid] = $val;
+                    }
+                }
+            }
+        }
+
+        $titlesByPub = [];
+        if (!empty($pubIds)) {
+            foreach (array_chunk(array_keys($pubIds), 500) as $chunk) {
+                $psRows = Capsule::table('publication_settings')
+                    ->whereIn('publication_id', $chunk)
+                    ->where('setting_name', 'title')
+                    ->get(['publication_id', 'locale', 'setting_value']);
+                foreach ($psRows as $psr) {
+                    $pid = (int) $psr->publication_id;
+                    $val = trim(strip_tags((string) ($psr->setting_value ?? '')));
+                    if ($val === '') {
+                        continue;
+                    }
+                    if (!isset($titlesByPub[$pid])) {
+                        $titlesByPub[$pid] = $val;
+                    }
+                }
+            }
+        }
+
+        foreach ($items as &$it) {
+            $jid = (int) ($it['journal_id'] ?? 0);
+            if ($jid > 0) {
+                $it['journal_path'] = $journalPaths[$jid] ?? '';
+                $it['journal_name'] = $journalNames[$jid] ?? ($journalPaths[$jid] ?? '');
+            }
+            $pid = (int) ($it['current_publication_id'] ?? 0);
+            if ($pid <= 0 && !empty($it['submission_id'])) {
+                $pid = (int) ($fallbackPubBySub[(int) $it['submission_id']] ?? 0);
+            }
+            if ($pid > 0 && isset($titlesByPub[$pid])) {
+                $it['article_title'] = $titlesByPub[$pid];
+            }
+            unset($it['current_publication_id']);
+        }
+        unset($it);
+
+        return $items;
     }
 
     private function resolveSafeLocalPath(string $path): ?string

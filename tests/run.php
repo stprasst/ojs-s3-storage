@@ -238,6 +238,9 @@ test('S3StorageMigrator::sanitizeCsvCell() & S3StorageAuditor::formatBytes() & C
     expect(S3StorageAuditor::formatBytes(0) === '0 B', '0 B');
     expect(S3StorageAuditor::formatBytes(2048) === '2.00 KB', '2.00 KB');
     expect(S3StorageAuditor::formatBytes(1073741824) === '1.00 GB', '1.00 GB');
+    expect(S3StorageAuditor::stageLabel(10) === 'galley_proof', 'stage 10 -> galley_proof');
+    expect(S3StorageAuditor::stageLabel(2) === 'submission', 'stage 2 -> submission');
+    expect(S3StorageAuditor::stageLabel(0) === 'unlinked', 'stage 0 -> unlinked');
 
     $client = new S3Client([
         'endpoint' => 'https://acc123.r2.cloudflarestorage.com',
