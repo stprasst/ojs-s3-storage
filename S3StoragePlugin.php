@@ -332,13 +332,32 @@ class S3StoragePlugin extends GenericPlugin
                 $out = fopen('php://output', 'wb');
                 // UTF-8 BOM so Excel opens non-ASCII filenames cleanly
                 fwrite($out, "\xEF\xBB\xBF");
-                fputcsv($out, ['file_id', 'submission_id', 'file_stage', 'submission_status', 'path', 'reason']);
+                fputcsv($out, [
+                    'file_id',
+                    'journal_id',
+                    'journal_path',
+                    'journal_name',
+                    'submission_id',
+                    'article_title',
+                    'file_stage',
+                    'file_stage_name',
+                    'submission_status',
+                    'is_active_published_galley',
+                    'path',
+                    'reason',
+                ]);
                 foreach ($rows as $row) {
                     fputcsv($out, [
                         (int) $row['file_id'],
+                        (int) ($row['journal_id'] ?? 0),
+                        Migrator::sanitizeCsvCell((string) ($row['journal_path'] ?? '')),
+                        Migrator::sanitizeCsvCell((string) ($row['journal_name'] ?? '')),
                         (int) $row['submission_id'],
+                        Migrator::sanitizeCsvCell((string) ($row['article_title'] ?? '')),
                         (int) $row['file_stage'],
+                        Migrator::sanitizeCsvCell((string) ($row['file_stage_name'] ?? StorageAuditor::stageLabel((int) $row['file_stage']))),
                         Migrator::sanitizeCsvCell((string) $row['submission_status']),
+                        !empty($row['is_active_published_galley']) ? 'yes' : 'no',
                         Migrator::sanitizeCsvCell((string) $row['path']),
                         Migrator::sanitizeCsvCell((string) $row['reason']),
                     ]);

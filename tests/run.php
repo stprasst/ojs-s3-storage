@@ -298,6 +298,9 @@ test('StorageAuditor::formatBytes() and CLI tools exist', function () use ($root
     expect(StorageAuditor::formatBytes(2048) === '2.00 KB', '2.00 KB');
     expect(StorageAuditor::formatBytes(1048576) === '1.00 MB', '1.00 MB');
     expect(StorageAuditor::formatBytes(1073741824) === '1.00 GB', '1.00 GB');
+    expect(StorageAuditor::stageLabel(10) === 'galley_proof', 'stage 10 -> galley_proof');
+    expect(StorageAuditor::stageLabel(2) === 'submission', 'stage 2 -> submission');
+    expect(StorageAuditor::stageLabel(0) === 'unlinked', 'stage 0 -> unlinked');
     expect(is_file($root . '/tools/migrate.php'), 'tools/migrate.php exists');
     expect(is_file($root . '/tools/audit.php'), 'tools/audit.php exists');
     expect(is_file($root . '/tools/syncBuckets.php'), 'tools/syncBuckets.php exists');

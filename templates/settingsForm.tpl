@@ -359,7 +359,7 @@
 		{rdelim});
 
 		// Export full error / missing-file CSV via POST with CSRF token.
-		$('#s3StorageExportErrorsBtn').on('click', function() {ldelim}
+		$('#s3StorageExportErrorsBtn, #s3StorageAuditExportBtn').on('click', function() {ldelim}
 			var url = '{url router=\PKP\core\PKPApplication::ROUTE_COMPONENT op="manage" category="generic" plugin=$pluginName verb="exportErrors" escape=false}';
 			var $dlForm = $('<form>', {ldelim} method: 'POST', action: url, style: 'display:none;' {rdelim});
 			$dlForm.append($('<input>', {ldelim} type: 'hidden', name: 'csrfToken', value: field('csrfToken').val() {rdelim}));
@@ -524,11 +524,25 @@
 				$('#s3AuditBucket').text(d.bucketObjectCount + ' (' + d.bucketTotalFormatted + ')');
 				$('#s3AuditLocal').text(d.inLocalCount + ' (' + d.localTotalFormatted + ')');
 				$('#s3AuditBoth').text(d.bothCount);
-				$('#s3AuditMissing').text(d.missingEverywhereCount + ' ({translate|escape:"javascript" key="plugins.generic.s3Storage.audit.published"}: ' + d.missingPublishedCount + ')')
-					.toggleClass('s3StorageErrText', Number(d.missingPublishedCount) > 0);
+				$('#s3AuditMissing').text(d.missingEverywhereCount + ' ({translate|escape:"javascript" key="plugins.generic.s3Storage.audit.published"}: ' + d.missingPublishedCount + ')');
+				var galMissing = Number(d.missingPublishedGalleyCount) || 0;
+				$('#s3AuditMissingGalleys').text(galMissing)
+					.toggleClass('s3StorageErrText', galMissing > 0)
+					.toggleClass('s3StorageOkText', galMissing === 0);
+				if (d.missingPublishedGalleys && d.missingPublishedGalleys.length) {ldelim}
+					var galLines = d.missingPublishedGalleys.map(function(g) {ldelim}
+						var j = g.journal_name || g.journal_path || ('journal#' + g.journal_id);
+						var t = g.article_title || '(untitled)';
+						return '[' + j + '] #' + g.submission_id + ' — ' + t + ' — ' + g.path;
+					{rdelim}).join('\n');
+					$('#s3StorageMissingGalleyList').text(galLines).show();
+				{rdelim} else {ldelim}
+					$('#s3StorageMissingGalleyList').hide().empty();
+				{rdelim}
 				$('#s3AuditOrphans').text(d.orphanCount + ' (' + d.orphanFormatted + ')')
 					.toggleClass('s3StorageWarnText', lastOrphanCount > 0);
 				$('#s3StorageAuditResults').show();
+				$('#s3StorageAuditExportBtn').toggle(Number(d.missingEverywhereCount) > 0);
 				$('#s3StorageDeleteOrphansBtn').toggle(lastOrphanCount > 0).prop('disabled', lastOrphanCount <= 0);
 				if (d.orphanKeys && d.orphanKeys.length) {ldelim}
 					var lines = d.orphanKeys.map(function(it) {ldelim} return it.key + ' (' + it.size + ' B)'; {rdelim}).join('\n');
@@ -736,6 +750,7 @@
 			<p class="description">{translate key="plugins.generic.s3Storage.audit.intro"}</p>
 			<div class="s3StorageActions">
 				<button type="button" class="button" id="s3StorageAuditBtn">{translate key="plugins.generic.s3Storage.audit.run"}</button>
+				<button type="button" class="button" id="s3StorageAuditExportBtn" style="display:none;">{translate key="plugins.generic.s3Storage.audit.exportCsv"}</button>
 				<button type="button" class="button" id="s3StorageDeleteOrphansBtn" style="display:none;">{translate key="plugins.generic.s3Storage.audit.deleteOrphans"}</button>
 				<span id="s3StorageAuditStatus"></span>
 			</div>
@@ -746,8 +761,10 @@
 					<tr><th>{translate key="plugins.generic.s3Storage.audit.localTotal"}</th><td id="s3AuditLocal">0</td></tr>
 					<tr><th>{translate key="plugins.generic.s3Storage.audit.bothCopies"}</th><td id="s3AuditBoth">0</td></tr>
 					<tr><th>{translate key="plugins.generic.s3Storage.audit.missingEverywhere"}</th><td id="s3AuditMissing">0</td></tr>
+					<tr><th>{translate key="plugins.generic.s3Storage.audit.missingPublishedGalleys"}</th><td id="s3AuditMissingGalleys">0</td></tr>
 					<tr><th>{translate key="plugins.generic.s3Storage.audit.orphanObjects"}</th><td id="s3AuditOrphans">0</td></tr>
 				</table>
+				<pre id="s3StorageMissingGalleyList" class="s3StorageLogBox" style="display:none;"></pre>
 				<pre id="s3StorageOrphanList" class="s3StorageLogBox" style="display:none; color:#333;"></pre>
 			</div>
 		{/fbvFormArea}

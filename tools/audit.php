@@ -89,18 +89,34 @@ echo sprintf("  Bucket objects total:      %d (%s)\n", $report['bucketObjectCoun
 echo sprintf("  DB files in bucket:        %d\n", $report['inBucketCount']);
 echo sprintf("  DB files on local disk:    %d (%s)\n", $report['inLocalCount'], $report['localTotalFormatted']);
 echo sprintf("  Duplicated (local+bucket): %d\n", $report['bothCount']);
-echo sprintf("  Missing everywhere:        %d (Published: %d)\n", $report['missingEverywhereCount'], $report['missingPublishedCount']);
+echo sprintf("  Missing everywhere:        %d (Published: %d | Active Published Galleys: %d)\n", $report['missingEverywhereCount'], $report['missingPublishedCount'], $report['missingPublishedGalleyCount']);
 echo sprintf("  Orphan objects in bucket:  %d (%s)\n", $report['orphanCount'], $report['orphanFormatted']);
+
+if (!empty($report['missingPublishedGalleys'])) {
+    echo "\nCRITICAL — Missing active published galley file(s):\n";
+    foreach (array_slice($report['missingPublishedGalleys'], 0, 20) as $g) {
+        echo sprintf(
+            "  ! [%s] submission #%d — %s — %s\n",
+            $g['journal_name'] ?: ('journal#' . $g['journal_id']),
+            $g['submission_id'],
+            $g['article_title'] ?: '(untitled)',
+            $g['path']
+        );
+    }
+}
 
 if (!empty($report['missingFiles'])) {
     echo "\nFirst " . min(10, count($report['missingFiles'])) . " missing DB file(s):\n";
     foreach (array_slice($report['missingFiles'], 0, 10) as $m) {
         echo sprintf(
-            "  - file_id=%d submission=%d [%s] %s\n",
+            "  - file_id=%d [%s] submission=%d (%s, %s) %s — %s\n",
             $m['file_id'],
+            $m['journal_path'] ?: ('journal#' . $m['journal_id']),
             $m['submission_id'],
             $m['submission_status'],
-            $m['path']
+            $m['file_stage_name'],
+            $m['path'],
+            $m['article_title']
         );
     }
 }
@@ -120,14 +136,35 @@ if (isset($opts['export-csv']) && is_string($opts['export-csv']) && $opts['expor
         exit(1);
     }
     fwrite($fp, "\xEF\xBB\xBF");
-    fputcsv($fp, ['type', 'file_id', 'submission_id', 'file_stage', 'submission_status', 'path_or_key', 'size_bytes', 'reason']);
+    fputcsv($fp, [
+        'type',
+        'file_id',
+        'journal_id',
+        'journal_path',
+        'journal_name',
+        'submission_id',
+        'article_title',
+        'file_stage',
+        'file_stage_name',
+        'submission_status',
+        'is_active_published_galley',
+        'path_or_key',
+        'size_bytes',
+        'reason',
+    ]);
     foreach ($report['missingFiles'] as $m) {
         fputcsv($fp, [
             'missing_file',
             (int) $m['file_id'],
+            (int) ($m['journal_id'] ?? 0),
+            Migrator::sanitizeCsvCell((string) ($m['journal_path'] ?? '')),
+            Migrator::sanitizeCsvCell((string) ($m['journal_name'] ?? '')),
             (int) $m['submission_id'],
+            Migrator::sanitizeCsvCell((string) ($m['article_title'] ?? '')),
             (int) $m['file_stage'],
+            Migrator::sanitizeCsvCell((string) ($m['file_stage_name'] ?? '')),
             Migrator::sanitizeCsvCell((string) $m['submission_status']),
+            !empty($m['is_active_published_galley']) ? 'yes' : 'no',
             Migrator::sanitizeCsvCell((string) $m['path']),
             0,
             Migrator::sanitizeCsvCell((string) $m['reason']),
@@ -138,8 +175,14 @@ if (isset($opts['export-csv']) && is_string($opts['export-csv']) && $opts['expor
             'orphan_object',
             0,
             0,
+            '',
+            '',
             0,
             '',
+            0,
+            '',
+            '',
+            'no',
             Migrator::sanitizeCsvCell((string) $o['key']),
             (int) $o['size'],
             'present in bucket but not referenced in OJS files table',
