@@ -336,3 +336,63 @@ msgstr "Galley terbit aktif yang hilang (kritis)"
 
 msgid "plugins.generic.s3Storage.audit.exportCsv"
 msgstr "Unduh CSV file hilang (dengan jurnal & judul)"
+
+msgid "plugins.generic.s3Storage.behavior.storageMode"
+msgstr "Mode penyimpanan"
+
+msgid "plugins.generic.s3Storage.behavior.storageMode.disabled"
+msgstr "Nonaktif (disk lokal saja — hanya untuk migrasi & audit manual)"
+
+msgid "plugins.generic.s3Storage.behavior.storageMode.backup"
+msgstr "Active Backup / Mirror (disk lokal utama + backup otomatis real-time ke bucket)"
+
+msgid "plugins.generic.s3Storage.behavior.storageMode.offload"
+msgstr "Offload (bucket utama — simpan & sajikan file langsung dari bucket)"
+
+msgid "plugins.generic.s3Storage.behavior.storageMode.description"
+msgstr "Pilih Active Backup agar OJS tetap menyimpan & melayani file dari disk lokal terlebih dahulu lalu otomatis mencadangkan setiap unggahan baru ke bucket, atau pilih Offload untuk menyimpan dan menyajikan file langsung dari bucket."
+
+msgid "plugins.generic.s3Storage.error.invalidStorageMode"
+msgstr "Mode penyimpanan yang dipilih tidak valid."
+
+msgid "plugins.generic.s3Storage.mirror.optionsTitle"
+msgstr "Pengaturan Active Backup (Mirror)"
+
+msgid "plugins.generic.s3Storage.mirror.optionsDescription"
+msgstr "Setiap unggahan disimpan ke disk lokal TERLEBIH DAHULU lalu dicadangkan otomatis ke bucket saat akhir request dengan retry otomatis. Jika bucket sedang gangguan, unggahan di OJS tetap berhasil dan file yang gagal masuk antrean di bawah."
+
+msgid "plugins.generic.s3Storage.mirror.delete"
+msgstr "Ikut hapus objek di bucket saat file dihapus di OJS (tidak dicentang = simpan cadangan di bucket)"
+
+msgid "plugins.generic.s3Storage.mirror.timeout"
+msgstr "Timeout backup (detik, 5–120)"
+
+msgid "plugins.generic.s3Storage.mirror.retries"
+msgstr "Jumlah retry otomatis (0–5)"
+
+msgid "plugins.generic.s3Storage.mirror.queueTitle"
+msgstr "Antrean backup otomatis gagal / tertunda"
+
+msgid "plugins.generic.s3Storage.mirror.queueDescription"
+msgstr "File yang gagal dicadangkan otomatis akibat gangguan jaringan atau bucket sementara akan muncul di sini untuk dicoba ulang sekali klik."
+
+msgid "plugins.generic.s3Storage.mirror.retryBtn"
+msgstr "Coba ulang backup gagal"
+
+msgid "plugins.generic.s3Storage.mirror.clearBtn"
+msgstr "Bersihkan antrean"
+
+msgid "plugins.generic.s3Storage.mirror.retrying"
+msgstr "Mencoba ulang backup yang gagal…"
+
+msgid "plugins.generic.s3Storage.mirror.retryResult"
+msgstr "Percobaan ulang selesai —"
+
+msgid "plugins.generic.s3Storage.mirror.remaining"
+msgstr "Tersisa"
+
+msgid "plugins.generic.s3Storage.mirror.clearConfirm"
+msgstr "Bersihkan semua entri dari antrean backup gagal? File tetap aman di disk lokal dan masih dapat dibackup nanti lewat Mulai migrasi."
+
+msgid "plugins.generic.s3Storage.mirror.cleared"
+msgstr "Antrean backup gagal telah dibersihkan."

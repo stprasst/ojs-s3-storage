@@ -45,6 +45,7 @@ $root = dirname(__DIR__);
 require_once $root . '/classes/S3Exception.inc.php';
 require_once $root . '/classes/S3Client.inc.php';
 require_once $root . '/classes/S3Adapter.inc.php';
+require_once $root . '/classes/MirrorAdapter.inc.php';
 require_once $root . '/classes/Migrator.inc.php';
 require_once $root . '/classes/StorageAuditor.inc.php';
 
@@ -257,6 +258,62 @@ test('S3StorageMigrator::sanitizeCsvCell() & S3StorageAuditor::formatBytes() & C
     expect(is_file($root . '/tools/migrate.php'), 'tools/migrate.php exists');
     expect(is_file($root . '/tools/audit.php'), 'tools/audit.php exists');
     expect(is_file($root . '/tools/syncBuckets.php'), 'tools/syncBuckets.php exists');
+});
+
+test('S3MirrorAdapter (Flysystem v1) executes local FIRST, fails safe, and keeps bucket backup on delete by default', function () {
+    $local = new class extends \League\Flysystem\Adapter\AbstractAdapter {
+        public array $files = [];
+        public function write($path, $contents, \League\Flysystem\Config $config) { $this->files[$path] = $contents; return ['path' => $path]; }
+        public function writeStream($path, $resource, \League\Flysystem\Config $config) { $this->files[$path] = stream_get_contents($resource); return ['path' => $path]; }
+        public function update($path, $contents, \League\Flysystem\Config $config) { return $this->write($path, $contents, $config); }
+        public function updateStream($path, $resource, \League\Flysystem\Config $config) { return $this->writeStream($path, $resource, $config); }
+        public function rename($path, $newpath) { $this->files[$newpath] = $this->files[$path] ?? ''; unset($this->files[$path]); return true; }
+        public function copy($path, $newpath) { $this->files[$newpath] = $this->files[$path] ?? ''; return true; }
+        public function delete($path) { unset($this->files[$path]); return true; }
+        public function deleteDir($dirname) { return true; }
+        public function createDir($dirname, \League\Flysystem\Config $config) { return ['path' => $dirname]; }
+        public function setVisibility($path, $visibility) { return ['path' => $path]; }
+        public function has($path) { return isset($this->files[$path]); }
+        public function read($path) { return ['contents' => $this->files[$path] ?? '']; }
+        public function readStream($path) { return false; }
+        public function listContents($directory = '', $recursive = false) { return []; }
+        public function getMetadata($path) { return false; }
+        public function getSize($path) { return false; }
+        public function getMimetype($path) { return false; }
+        public function getTimestamp($path) { return false; }
+        public function getVisibility($path) { return false; }
+    };
+
+    $events = [];
+    $mirror = new S3MirrorAdapter(
+        $local,
+        function (string $path, ?string $mime) use ($local, &$events) {
+            expect(isset($local->files[$path]), 'Local file must exist BEFORE mirror callback');
+            $events[] = ['write', $path, $mime];
+            if ($path === 'fail.pdf') {
+                throw new RuntimeException('Simulated S3 failure');
+            }
+        },
+        function (string $path, bool $isDir) use (&$events) {
+            $events[] = ['delete', $path, $isDir];
+        },
+        false
+    );
+
+    $cfg = new \League\Flysystem\Config(['mimetype' => 'application/pdf']);
+    expect($mirror->write('a.pdf', 'DATA', $cfg) !== false, 'write succeeds');
+    expect($mirror->write('fail.pdf', 'DATA2', $cfg) !== false, 'write succeeds even if mirror throws');
+    expect($mirror->delete('a.pdf') === true, 'delete succeeds locally');
+    expect(count($events) === 2, 'delete did NOT call onDelete when mirrorDelete=false');
+
+    $mirrorDel = new S3MirrorAdapter(
+        $local,
+        function () {},
+        function (string $path, bool $isDir) use (&$events) { $events[] = ['delete', $path, $isDir]; },
+        true
+    );
+    expect($mirrorDel->delete('fail.pdf') === true, 'delete with mirrorDelete=true');
+    expect(count($events) === 3 && $events[2][0] === 'delete', 'onDelete called when mirrorDelete=true');
 });
 
 echo "\nResults: {$passed} passed, {$failed} failed.\n";

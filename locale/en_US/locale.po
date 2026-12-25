@@ -336,3 +336,63 @@ msgstr "Missing active published galleys (critical)"
 
 msgid "plugins.generic.s3Storage.audit.exportCsv"
 msgstr "Download missing files CSV (with journal & title)"
+
+msgid "plugins.generic.s3Storage.behavior.storageMode"
+msgstr "Storage mode"
+
+msgid "plugins.generic.s3Storage.behavior.storageMode.disabled"
+msgstr "Disabled (local disk only — manual migration & audit tools only)"
+
+msgid "plugins.generic.s3Storage.behavior.storageMode.backup"
+msgstr "Active Backup / Mirror (local disk primary + automatic real-time backup to bucket)"
+
+msgid "plugins.generic.s3Storage.behavior.storageMode.offload"
+msgstr "Offload (bucket primary — store & serve files from bucket)"
+
+msgid "plugins.generic.s3Storage.behavior.storageMode.description"
+msgstr "Choose Active Backup to keep OJS reading and writing locally first while automatically backing up every new upload to the bucket on shutdown, or choose Offload to store and serve files directly from the bucket."
+
+msgid "plugins.generic.s3Storage.error.invalidStorageMode"
+msgstr "Invalid storage mode selected."
+
+msgid "plugins.generic.s3Storage.mirror.optionsTitle"
+msgstr "Active Backup (Mirror) options"
+
+msgid "plugins.generic.s3Storage.mirror.optionsDescription"
+msgstr "Every upload is saved to local disk FIRST and then mirrored to the bucket asynchronously on request shutdown with automatic retries. If the bucket is unreachable, OJS uploads still succeed and failed paths are queued below."
+
+msgid "plugins.generic.s3Storage.mirror.delete"
+msgstr "Also delete objects in bucket when deleted in OJS (unchecked = keep backup copies safely)"
+
+msgid "plugins.generic.s3Storage.mirror.timeout"
+msgstr "Backup timeout (seconds, 5–120)"
+
+msgid "plugins.generic.s3Storage.mirror.retries"
+msgstr "Automatic retries (0–5)"
+
+msgid "plugins.generic.s3Storage.mirror.queueTitle"
+msgstr "Failed / pending automatic backups"
+
+msgid "plugins.generic.s3Storage.mirror.queueDescription"
+msgstr "Files that could not be backed up automatically due to temporary network or bucket errors appear here for one-click retry."
+
+msgid "plugins.generic.s3Storage.mirror.retryBtn"
+msgstr "Retry failed backups"
+
+msgid "plugins.generic.s3Storage.mirror.clearBtn"
+msgstr "Clear queue"
+
+msgid "plugins.generic.s3Storage.mirror.retrying"
+msgstr "Retrying failed backups…"
+
+msgid "plugins.generic.s3Storage.mirror.retryResult"
+msgstr "Retry finished —"
+
+msgid "plugins.generic.s3Storage.mirror.remaining"
+msgstr "Remaining"
+
+msgid "plugins.generic.s3Storage.mirror.clearConfirm"
+msgstr "Clear all entries from the failed backup queue? Files remain on local disk and can still be backed up later via Start migration."
+
+msgid "plugins.generic.s3Storage.mirror.cleared"
+msgstr "Failed backup queue cleared."

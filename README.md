@@ -41,7 +41,7 @@ A **zero-dependency** generic site-wide plugin for **Open Journal Systems (OJS) 
 
 ## Key Features
 
-- **Stop local disk growth** — All new files handled by `PKPFileService` go directly into your S3/R2 bucket.
+- **Three Storage Modes (`Disabled`, `Active Backup / Mirror`, `Offload`)** — Run in **Active Backup (Mirror)** mode to keep OJS writing and serving from local disk FIRST while automatically backing up every new upload to S3/R2 on shutdown (with configurable timeout, automatic retries, fail-safe failed-backup retry queue, and optional delete mirroring — default keeps backups safely in bucket!), or switch to **Offload** mode to stop local disk growth completely.
 - **Zero core modifications** — Uses official PKP hooks (`File::adapter`, `File::download`, `Mail::send`, and `ArticleSearchIndex::submissionFileChanged`), keeping OJS upgrades safe.
 - **Zero external dependencies** — Includes a built-in AWS Signature Version 4 client (`S3Client`) written in pure PHP + `ext-curl` (no AWS SDK, no Composer install required).
 - **Email attachments supported** — Automatically stages offloaded submission files just-in-time via `Mail::send` when attached to outgoing emails, then removes the temporary local copy at request shutdown.
@@ -91,7 +91,7 @@ The following small directories remain local because OJS core reads them directl
 
 ### Option 1: Install via OJS Plugin Upload (Recommended)
 
-1. Download the **`s3Storage-v1.4.2-ojs33.tar.gz`** release archive from the **Releases** page.
+1. Download the **`s3Storage-v1.5.0-ojs33.tar.gz`** release archive from the **Releases** page.
 2. Log in to OJS as a **Site Administrator**.
 3. Go to **Administration → Site Settings → Plugins → Installed Plugins → Upload A New Plugin**.
 4. Upload the `.tar.gz` archive and confirm installation.
@@ -129,7 +129,8 @@ Open **Administration → Site Settings → Plugins → S3 Object Storage → Se
 | **Key prefix (optional)** | Virtual folder prefix inside the bucket (e.g. `ojs` → `ojs/journals/1/...`). Useful when sharing a bucket. |
 | **Path-style addressing** | Checked: `endpoint/bucket/key`. Unchecked (virtual-hosted): `bucket.endpoint/key`. Check for R2, Wasabi, DO, B2, MinIO; uncheck for AWS S3. |
 | **Verify TLS certificate** | Keep enabled in production. Disable only for local self-signed MinIO testing. |
-| **Store new files in bucket (offload)** | Master switch activating `File::adapter` and `File::download`. Enable **last**, after testing connection and migrating existing files. |
+| **Storage mode** | `Disabled` (local only), `Active Backup / Mirror` (local disk primary + automatic real-time backup to bucket on shutdown with retry queue), or `Offload` (bucket primary; enable last after migrating existing files). |
+| **Active Backup options** | Optional delete mirroring (unchecked by default so deleted local files remain backed up), per-request backup timeout (`5–120s`), automatic retry count (`0–5`), and a **Failed / pending automatic backups** retry queue panel. |
 | **Serving mode** | `proxy` (default), `presigned` (recommended for saving bandwidth on a private bucket), or `redirect` (public URL for published open-access galleys only). |
 | **Public base URL** | Used **only** by `redirect` mode. Public bucket/CDN base URL (`keyPrefix` is appended automatically). |
 | **Enable full-text file search indexing** | Optional (default **OFF**). When enabled, downloads supported PDF/HTML/TXT files temporarily into `sys_get_temp_dir()` for OJS full-text search indexing and deletes them immediately afterwards. |
@@ -446,10 +447,10 @@ OJS's **Upload A New Plugin** installer requires a `.tar.gz` archive whose top-l
 To build an OJS-ready release archive:
 
 ```bash
-git archive --format=tar.gz --prefix=s3Storage/ -o s3Storage-v1.4.2-ojs33.tar.gz HEAD
+git archive --format=tar.gz --prefix=s3Storage/ -o s3Storage-v1.5.0-ojs33.tar.gz HEAD
 ```
 
-Attach `s3Storage-v1.4.2-ojs33.tar.gz` as a release asset on GitHub Releases *(pushing a `v*-ojs33` tag builds and publishes the `.tar.gz` and `.sha256` automatically via GitHub Actions; `.gitattributes` excludes `.github/` and `tests/` from the package)*.
+Attach `s3Storage-v1.5.0-ojs33.tar.gz` as a release asset on GitHub Releases *(pushing a `v*-ojs33` tag builds and publishes the `.tar.gz` and `.sha256` automatically via GitHub Actions; `.gitattributes` excludes `.github/` and `tests/` from the package)*.
 
 ---
 
@@ -463,7 +464,8 @@ s3Storage/
 ├── classes/
 │   ├── S3Client.inc.php       # Dependency-free AWS SigV4 S3-compatible client (PHP 7.4–8.5)
 │   ├── S3Exception.inc.php    # Transport and S3 API error exception
-│   ├── S3Adapter.inc.php      # League Flysystem v1 AbstractAdapter
+│   ├── S3Adapter.inc.php      # League Flysystem v1 AbstractAdapter (Offload mode)
+│   ├── MirrorAdapter.inc.php  # Local-first write-through Flysystem v1 adapter (Active Backup / Mirror mode)
 │   ├── Migrator.inc.php       # Resumable batch migrator, verified local cleaner, and reverse restorer
 │   ├── StorageAuditor.inc.php # Bucket vs DB vs local disk health audit, CSV export, and orphan cleaner
 │   └── form/
