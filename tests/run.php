@@ -45,6 +45,8 @@ $root = dirname(__DIR__);
 require_once $root . '/classes/S3Exception.inc.php';
 require_once $root . '/classes/S3Client.inc.php';
 require_once $root . '/classes/S3Adapter.inc.php';
+require_once $root . '/classes/Migrator.inc.php';
+require_once $root . '/classes/StorageAuditor.inc.php';
 
 $passed = 0;
 $failed = 0;
@@ -225,6 +227,33 @@ test('S3Adapter (Flysystem v1) directory isolation, shallow/deep listing & strea
 
     expect($adapter->deleteDir('journals/1') === true, 'deleteDir succeeds');
     expect($mock->deleteBatches === [['journals/1/a.pdf', 'journals/1/sub/b.pdf']], 'deleteDir strictly scoped & batched');
+});
+
+test('S3StorageMigrator::sanitizeCsvCell() & S3StorageAuditor::formatBytes() & CLI tools', function () use ($root) {
+    expect(S3StorageMigrator::sanitizeCsvCell('=cmd|"/c calc"!A0') === "'=cmd|\"/c calc\"!A0", 'leading = neutralized');
+    expect(S3StorageMigrator::sanitizeCsvCell('+1+2') === "'+1+2", 'leading + neutralized');
+    expect(S3StorageMigrator::sanitizeCsvCell('-2+3') === "'-2+3", 'leading - neutralized');
+    expect(S3StorageMigrator::sanitizeCsvCell('@SUM(A1:A2)') === "'@SUM(A1:A2)", 'leading @ neutralized');
+    expect(S3StorageMigrator::sanitizeCsvCell('journals/1/a.pdf') === 'journals/1/a.pdf', 'normal path untouched');
+    expect(S3StorageAuditor::formatBytes(0) === '0 B', '0 B');
+    expect(S3StorageAuditor::formatBytes(2048) === '2.00 KB', '2.00 KB');
+    expect(S3StorageAuditor::formatBytes(1073741824) === '1.00 GB', '1.00 GB');
+
+    $client = new S3Client([
+        'endpoint' => 'https://acc123.r2.cloudflarestorage.com',
+        'region' => 'auto',
+        'bucket' => 'ojs-bucket',
+        'accessKeyId' => 'AKIA_TEST',
+        'secretAccessKey' => 'SECRET_TEST',
+        'keyPrefix' => 'ojs',
+    ]);
+    expect($client->getEndpoint() === 'https://acc123.r2.cloudflarestorage.com', 'getEndpoint');
+    expect($client->getBucket() === 'ojs-bucket', 'getBucket');
+    expect($client->getKeyPrefix() === 'ojs', 'getKeyPrefix');
+
+    expect(is_file($root . '/tools/migrate.php'), 'tools/migrate.php exists');
+    expect(is_file($root . '/tools/audit.php'), 'tools/audit.php exists');
+    expect(is_file($root . '/tools/syncBuckets.php'), 'tools/syncBuckets.php exists');
 });
 
 echo "\nResults: {$passed} passed, {$failed} failed.\n";

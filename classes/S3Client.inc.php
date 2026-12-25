@@ -256,6 +256,21 @@ class S3Client
         return $this->applyPrefix($key);
     }
 
+    public function getEndpoint(): string
+    {
+        return $this->endpoint;
+    }
+
+    public function getBucket(): string
+    {
+        return $this->bucket;
+    }
+
+    public function getKeyPrefix(): string
+    {
+        return $this->prefix;
+    }
+
     /**
      * Upload an object from a readable stream. Uses the multipart API
      * for large files. Returns the object's ETag (without quotes).
@@ -403,15 +418,30 @@ class S3Client
     }
 
     /**
-     * Server-side copy of an object.
+     * Server-side copy of an object within the configured bucket.
      */
     public function copyObject(string $fromKey, string $toKey): void
     {
         $this->requireObjectKey($fromKey);
         $this->requireObjectKey($toKey);
+        $this->copyObjectFromRawSource($this->bucket, $this->applyPrefix($fromKey), $toKey);
+    }
+
+    /**
+     * Server-side copy from any bucket + raw object key on the same S3 endpoint
+     * into this client's configured bucket/prefix.
+     */
+    public function copyObjectFromRawSource(string $sourceBucket, string $rawSourceKey, string $toKey): void
+    {
+        $sourceBucket = trim($sourceBucket);
+        $rawSourceKey = ltrim($rawSourceKey, '/');
+        if ($sourceBucket === '' || $rawSourceKey === '') {
+            throw new S3Exception(__CLASS__ . ': copy source bucket and key must not be empty.');
+        }
+        $this->requireObjectKey($toKey);
         unset($this->headCache[$this->applyPrefix($toKey)]);
-        $source = '/' . rawurlencode($this->bucket);
-        foreach (explode('/', $this->applyPrefix($fromKey)) as $segment) {
+        $source = '/' . rawurlencode($sourceBucket);
+        foreach (explode('/', $rawSourceKey) as $segment) {
             $source .= '/' . rawurlencode($segment);
         }
         $this->send('PUT', $toKey, [], [

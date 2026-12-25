@@ -192,3 +192,141 @@ msgstr "Mode penyajian yang dipilih tidak valid."
 
 msgid "plugins.generic.s3Storage.error.invalidPublicBaseUrl"
 msgstr "URL basis publik harus berupa URL http:// atau https:// yang valid."
+
+msgid "plugins.generic.s3Storage.cors.title"
+msgstr "Kebijakan CORS & uji mandiri browser (wajib untuk PDF.js viewer)"
+
+msgid "plugins.generic.s3Storage.cors.description"
+msgstr "Mode presigned dan redirect memuat PDF lintas domain dari bucket. Tambahkan kebijakan JSON di bawah ini ke pengaturan CORS bucket Anda untuk origin:"
+
+msgid "plugins.generic.s3Storage.cors.copy"
+msgstr "Salin JSON CORS"
+
+msgid "plugins.generic.s3Storage.cors.copied"
+msgstr "JSON CORS berhasil disalin ke clipboard."
+
+msgid "plugins.generic.s3Storage.cors.test"
+msgstr "Uji CORS dari browser"
+
+msgid "plugins.generic.s3Storage.cors.testing"
+msgstr "Menguji fetch lintas domain dari browser…"
+
+msgid "plugins.generic.s3Storage.cors.ok"
+msgstr "CORS OK: bucket Anda sudah mengizinkan request GET/Range lintas domain dari situs OJS ini."
+
+msgid "plugins.generic.s3Storage.cors.blocked"
+msgstr "CORS diblokir oleh browser: tambahkan JSON kebijakan CORS di atas ke pengaturan bucket Anda lalu uji kembali."
+
+msgid "plugins.generic.s3Storage.cors.httpError"
+msgstr "CORS merespons dengan status HTTP tidak terduga"
+
+msgid "plugins.generic.s3Storage.migrate.pause"
+msgstr "Jeda"
+
+msgid "plugins.generic.s3Storage.migrate.paused"
+msgstr "Dijeda pada posisi terakhir. Klik Mulai untuk melanjutkan."
+
+msgid "plugins.generic.s3Storage.migrate.exportErrors"
+msgstr "Unduh laporan galat (CSV)"
+
+msgid "plugins.generic.s3Storage.migrate.unsavedHint"
+msgstr "Ada perubahan pengaturan yang belum disimpan. Klik Simpan terlebih dahulu agar migrasi menggunakan pengaturan terbaru."
+
+msgid "plugins.generic.s3Storage.migrate.unsavedConfirm"
+msgstr "Ada perubahan pada form pengaturan yang belum disimpan. Migrasi di server menggunakan pengaturan yang terakhir disimpan. Tetap lanjutkan?"
+
+msgid "plugins.generic.s3Storage.cleanLocal.title"
+msgstr "Verifikasi & bersihkan salinan lokal"
+
+msgid "plugins.generic.s3Storage.cleanLocal.intro"
+msgstr "Memverifikasi setiap file lokal yang tersisa terhadap bucket (ukuran + MD5 ETag) lalu menghapus HANYA duplikat lokal yang terverifikasi — tanpa mengunggah ulang atau mereset progres migrasi."
+
+msgid "plugins.generic.s3Storage.cleanLocal.start"
+msgstr "Verifikasi & bersihkan lokal"
+
+msgid "plugins.generic.s3Storage.cleanLocal.running"
+msgstr "Memverifikasi dan membersihkan salinan lokal…"
+
+msgid "plugins.generic.s3Storage.cleanLocal.done"
+msgstr "Verifikasi & pembersihan salinan lokal selesai."
+
+msgid "plugins.generic.s3Storage.cleanLocal.noLocal"
+msgstr "Tidak ada di lokal"
+
+msgid "plugins.generic.s3Storage.cleanLocal.skipped"
+msgstr "Dilewati (belum terverifikasi)"
+
+msgid "plugins.generic.s3Storage.cleanLocal.confirm"
+msgstr "Tindakan ini akan memverifikasi setiap file lokal di files_dir terhadap bucket (ukuran + MD5 ETag) dan menghapus permanen HANYA salinan lokal yang terverifikasi cocok. Lanjutkan?"
+
+msgid "plugins.generic.s3Storage.restore.title"
+msgstr "Pulihkan dari bucket ke disk lokal (migrasi balik)"
+
+msgid "plugins.generic.s3Storage.restore.intro"
+msgstr "Mengunduh kembali file dari bucket S3/R2 ke folder files_dir lokal secara bertahap dengan verifikasi ukuran/MD5. Berguna untuk backup penuh atau kembali ke penyimpanan lokal."
+
+msgid "plugins.generic.s3Storage.restore.start"
+msgstr "Mulai pemulihan"
+
+msgid "plugins.generic.s3Storage.restore.running"
+msgstr "Memulihkan file ke disk lokal…"
+
+msgid "plugins.generic.s3Storage.restore.done"
+msgstr "Pemulihan selesai."
+
+msgid "plugins.generic.s3Storage.restore.downloaded"
+msgstr "Diunduh"
+
+msgid "plugins.generic.s3Storage.restore.alreadyLocal"
+msgstr "Sudah ada di lokal"
+
+msgid "plugins.generic.s3Storage.restore.confirm"
+msgstr "Unduh objek dari bucket kembali ke folder files_dir lokal server? Pastikan ruang disk server mencukupi."
+
+msgid "plugins.generic.s3Storage.audit.title"
+msgstr "Audit kesehatan penyimpanan & objek orphan"
+
+msgid "plugins.generic.s3Storage.audit.intro"
+msgstr "Membandingkan tabel files OJS terhadap bucket dan files_dir lokal untuk melihat penggunaan ruang, file artikel terbit yang hilang, serta objek orphan di bucket."
+
+msgid "plugins.generic.s3Storage.audit.run"
+msgstr "Jalankan audit penyimpanan"
+
+msgid "plugins.generic.s3Storage.audit.running"
+msgstr "Mengaudit bucket, database, dan disk lokal…"
+
+msgid "plugins.generic.s3Storage.audit.done"
+msgstr "Audit selesai."
+
+msgid "plugins.generic.s3Storage.audit.dbTotal"
+msgstr "Total file di database OJS"
+
+msgid "plugins.generic.s3Storage.audit.bucketTotal"
+msgstr "Total objek di bucket"
+
+msgid "plugins.generic.s3Storage.audit.localTotal"
+msgstr "File masih ada di disk lokal"
+
+msgid "plugins.generic.s3Storage.audit.bothCopies"
+msgstr "Duplikat (lokal + bucket)"
+
+msgid "plugins.generic.s3Storage.audit.missingEverywhere"
+msgstr "Hilang (lokal & bucket)"
+
+msgid "plugins.generic.s3Storage.audit.published"
+msgstr "Terbit"
+
+msgid "plugins.generic.s3Storage.audit.orphanObjects"
+msgstr "Objek orphan di bucket"
+
+msgid "plugins.generic.s3Storage.audit.deleteOrphans"
+msgstr "Hapus objek orphan"
+
+msgid "plugins.generic.s3Storage.audit.deleteOrphansConfirm"
+msgstr "Hapus PERMANEN semua objek orphan dari bucket (objek yang ada di bucket pada prefix ini tetapi tidak terdaftar di tabel files OJS)? Pastikan tidak ada aplikasi lain yang berbagi prefix ini."
+
+msgid "plugins.generic.s3Storage.audit.deletingOrphans"
+msgstr "Menghapus objek orphan dari bucket…"
+
+msgid "plugins.generic.s3Storage.audit.deletedOrphans"
+msgstr "Objek orphan terhapus"

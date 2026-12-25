@@ -46,7 +46,10 @@ A **zero-dependency** generic site-wide plugin for **Open Journal Systems (OJS) 
 - **Zero external dependencies** — Includes a built-in AWS Signature Version 4 client (`S3Client`) written in pure PHP + `ext-curl` (no AWS SDK, no Composer install required).
 - **Email attachments supported** — Automatically stages offloaded submission files just-in-time via `Mail::send` when attached to outgoing emails, then removes the temporary local copy at request shutdown.
 - **Three serving modes** — Choose between `proxy` (with **ETag/`304 Not Modified`**, **smart `Cache-Control`** (`public` for published open-access galleys, `private, no-store` for unpublished/review/subscription files), and **HTTP `Range` / `206 Partial Content`** streaming for fast PDF.js loading), **short-lived `presigned` URL redirect** (keeps bucket 100% private while offloading hosting bandwidth), or public `redirect` (strictly scoped to published open-access galleys).
-- **Resumable web & CLI migrator** — Migrate existing files via the Admin UI or `tools/migrate.php` (SSH/CLI with **`ListObjectsV2` pre-indexing** — 1,000 objects per call instead of per-file `HEAD`), **MD5 ETag integrity verification**, MIME-type preservation, `--dry-run`, and confirmation-guarded local cleanup.
+- **Resumable web & CLI migrator, local cleaner & reverse restore** — Migrate existing files via the Admin UI (with **Pause/Stop**, unsaved-change warning, scrollable error log, **full CSV error report export**, and a dedicated **Verify & Clean Local Copies** tool) or `tools/migrate.php` (`--clean-local`, `--restore`, `--dry-run`, `ListObjectsV2` pre-indexing, MD5 ETag verification).
+- **Storage health & orphan audit** — Compare OJS's `files` table against your bucket and local disk in the Admin UI or via `tools/audit.php` to inspect storage sizes, detect missing published files, export CSV reports, and batch-delete orphan bucket objects safely.
+- **Built-in CORS generator & live browser self-test** — Automatically generates the exact CORS Policy JSON for your OJS origin and verifies cross-origin `GET`/`Range` access directly from the browser for PDF.js Viewer.
+- **Bucket-to-bucket S3 migration CLI (`tools/syncBuckets.php`)** — Migrate objects directly between S3 providers or buckets/prefixes with zero-bandwidth server-side copy on the same endpoint and O(1)-RAM streaming across providers.
 - **Optional full-text search indexing** — Disabled by default; toggleable in Settings to temporarily stream supported PDF/HTML/TXT files into `sys_get_temp_dir()`, run OJS's `SearchFileParser`, and delete the temp file immediately per file.
 - **Large file support** — Files ≥ 64 MB automatically use S3 Multipart Upload in 16 MB chunks, keeping PHP memory usage low.
 - **Hardened security** — Site-admin-only management, POST-enforced constant-time CSRF checks, AES-256-GCM encryption at rest for `secretAccessKey`, SSRF/cloud-IMDS endpoint validation, path-traversal protection, bucket-root delete protection, and `X-Content-Type-Options: nosniff`.
@@ -88,7 +91,7 @@ The following small directories remain local because OJS core reads them directl
 
 ### Option 1: Install via OJS Plugin Upload (Recommended)
 
-1. Download the **`s3Storage-v1.3.4-ojs33.tar.gz`** release archive from the **Releases** page.
+1. Download the **`s3Storage-v1.4.0-ojs33.tar.gz`** release archive from the **Releases** page.
 2. Log in to OJS as a **Site Administrator**.
 3. Go to **Administration → Site Settings → Plugins → Installed Plugins → Upload A New Plugin**.
 4. Upload the `.tar.gz` archive and confirm installation.
@@ -343,9 +346,9 @@ Follow these steps in order to avoid downtime or broken downloads:
 - **Large files (≥ 64 MB)**: Automatically uploaded via S3 Multipart Upload in 16 MB chunks, safe even with modest PHP `memory_limit`.
 - **Interruptions**: Safe to close the tab or retry on network hiccups — clicking **Start migration** resumes from the last processed `file_id`.
 
-### CLI Migrator (`tools/migrate.php`)
+### CLI Migrator, Local Cleaner & Reverse Restore (`tools/migrate.php`)
 
-For large journals (10,000+ files / multi-GB archives), run the CLI migrator over SSH (`tmux`/`screen`) to avoid web-server and proxy timeouts. It shares the same resumable `migrationState` as the web UI:
+For large journals (10,000+ files / multi-GB archives), run the CLI tool over SSH (`tmux`/`screen`) to avoid web-server and proxy timeouts. It shares checkpoints with the web UI:
 
 ```bash
 # Check current migration progress
@@ -357,10 +360,49 @@ php plugins/generic/s3Storage/tools/migrate.php --dry-run
 # Migrate all files in batches of 100 (keeps local copies)
 php plugins/generic/s3Storage/tools/migrate.php --batch=100 --no-delete-local
 
-# Second pass: pre-indexes the bucket via ListObjectsV2 (1,000 keys/request),
-# verifies MD5/size in memory with zero per-file HEAD calls, and deletes local copies
-# (prompts interactively for "yes" confirmation unless --yes is passed; add --no-preindex to force per-file HEAD)
-php plugins/generic/s3Storage/tools/migrate.php --reset --batch=100 --delete-local
+# Verify & delete ONLY local copies already matching in bucket (size + MD5 ETag)
+php plugins/generic/s3Storage/tools/migrate.php --clean-local --batch=100
+
+# Reverse migration: download objects from S3/R2 bucket back into local files_dir
+php plugins/generic/s3Storage/tools/migrate.php --restore --batch=100
+```
+
+### Storage Health Audit & Orphan Cleaner CLI (`tools/audit.php`)
+
+```bash
+# Print full bucket vs local disk vs OJS DB health summary
+php plugins/generic/s3Storage/tools/audit.php
+
+# Export all missing files (with Published status) and orphan objects to CSV
+php plugins/generic/s3Storage/tools/audit.php --export-csv=/tmp/s3-audit.csv
+
+# Preview and delete orphan objects from the bucket (objects absent from OJS `files` table)
+php plugins/generic/s3Storage/tools/audit.php --delete-orphans --dry-run
+php plugins/generic/s3Storage/tools/audit.php --delete-orphans
+```
+
+### Bucket-to-Bucket S3 Migration CLI (`tools/syncBuckets.php`)
+
+Migrate directly from another S3 provider (e.g. Wasabi/MinIO/AWS S3 → Cloudflare R2) or change bucket/keyPrefix. Uses **zero-bandwidth server-side copy** when source and destination share the same endpoint, and **O(1)-RAM streaming** across providers:
+
+```bash
+# Pass secrets via environment variables to keep them out of shell history
+export S3_DST_SECRET="your-destination-secret"
+
+# Dry-run preview from the currently configured OJS bucket to a new R2 bucket
+php plugins/generic/s3Storage/tools/syncBuckets.php --source=current \
+  --dst-endpoint=https://<ACCOUNT_ID>.r2.cloudflarestorage.com \
+  --dst-bucket=new-bucket --dst-region=auto --dst-key=<ACCESS_KEY_ID> --dry-run
+
+# Sync only files referenced in OJS's `files` table
+php plugins/generic/s3Storage/tools/syncBuckets.php --source=current \
+  --dst-endpoint=https://<ACCOUNT_ID>.r2.cloudflarestorage.com \
+  --dst-bucket=new-bucket --dst-region=auto --dst-key=<ACCESS_KEY_ID> --db-only
+
+# Verify destination matches source (zero writes)
+php plugins/generic/s3Storage/tools/syncBuckets.php --source=current \
+  --dst-endpoint=https://<ACCOUNT_ID>.r2.cloudflarestorage.com \
+  --dst-bucket=new-bucket --dst-region=auto --dst-key=<ACCESS_KEY_ID> --verify-only
 ```
 
 ---
@@ -404,10 +446,10 @@ OJS's **Upload A New Plugin** installer requires a `.tar.gz` archive whose top-l
 To build an OJS-ready release archive:
 
 ```bash
-git archive --format=tar.gz --prefix=s3Storage/ -o s3Storage-v1.3.3-ojs33.tar.gz HEAD
+git archive --format=tar.gz --prefix=s3Storage/ -o s3Storage-v1.4.0-ojs33.tar.gz HEAD
 ```
 
-Attach `s3Storage-v1.3.3-ojs33.tar.gz` as a release asset on GitHub Releases *(pushing a `v*-ojs33` tag builds and publishes the `.tar.gz` and `.sha256` automatically via GitHub Actions; `.gitattributes` excludes `.github/` and `tests/` from the package)*.
+Attach `s3Storage-v1.4.0-ojs33.tar.gz` as a release asset on GitHub Releases *(pushing a `v*-ojs33` tag builds and publishes the `.tar.gz` and `.sha256` automatically via GitHub Actions; `.gitattributes` excludes `.github/` and `tests/` from the package)*.
 
 ---
 
@@ -422,13 +464,16 @@ s3Storage/
 │   ├── S3Client.inc.php       # Dependency-free AWS SigV4 S3-compatible client (PHP 7.4–8.5)
 │   ├── S3Exception.inc.php    # Transport and S3 API error exception
 │   ├── S3Adapter.inc.php      # League Flysystem v1 AbstractAdapter
-│   ├── Migrator.inc.php       # Resumable batch local-to-bucket migrator (MD5 ETag + ListObjectsV2 pre-index)
+│   ├── Migrator.inc.php       # Resumable batch migrator, verified local cleaner, and reverse restorer
+│   ├── StorageAuditor.inc.php # Bucket vs DB vs local disk health audit, CSV export, and orphan cleaner
 │   └── form/
-│       └── SettingsForm.inc.php # Site-level configuration & validation form
+│       └── SettingsForm.inc.php # Site-level configuration, CORS generator & validation form
 ├── tools/
-│   └── migrate.php            # CLI migrator for large journals (with --dry-run & delete confirmation)
+│   ├── migrate.php            # CLI migrator (--clean-local, --restore, --dry-run, --status)
+│   ├── audit.php              # CLI storage health audit (--export-csv, --delete-orphans)
+│   └── syncBuckets.php        # CLI bucket-to-bucket / provider-to-provider S3 migration tool
 ├── templates/
-│   └── settingsForm.tpl       # Smarty FBV settings & migration UI
+│   └── settingsForm.tpl       # Smarty FBV settings, CORS self-test, migration, restore & audit UI
 ├── locale/
 │   ├── en_US/locale.po        # English localization (OJS 3.3)
 │   └── id_ID/locale.po        # Indonesian localization (OJS 3.3)

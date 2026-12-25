@@ -180,15 +180,42 @@ class S3StorageSettingsForm extends Form
 
         $rawErrors = (array) ($state[S3StorageMigrator::STATE_ERRORS] ?? []);
         $errorLines = [];
-        foreach (array_slice($rawErrors, 0, 10) as $err) {
+        foreach (array_slice($rawErrors, 0, S3StorageMigrator::MAX_STORED_ERRORS) as $err) {
             $errorLines[] = is_array($err)
                 ? implode(' — ', array_map('strval', $err))
                 : (string) $err;
         }
 
+        $restoreStateRaw = $this->plugin->getSetting(S3StoragePlugin::SITE_CONTEXT, 'restoreState') ?: [];
+        $restoreLastId = (int) ($restoreStateRaw[S3StorageMigrator::STATE_LAST_FILE_ID] ?? 0);
+        $restoreRemaining = (int) Capsule::table('files')->where('file_id', '>', $restoreLastId)->count();
+        $restoreDone = max(0, $total - $restoreRemaining);
+        $restorePct = $total > 0 ? (int) round($restoreDone * 100 / $total) : 0;
+        $restoreErrors = [];
+        foreach (array_slice((array) ($restoreStateRaw[S3StorageMigrator::STATE_ERRORS] ?? []), 0, S3StorageMigrator::MAX_STORED_ERRORS) as $err) {
+            $restoreErrors[] = is_array($err)
+                ? implode(' — ', array_map('strval', $err))
+                : (string) $err;
+        }
+
+        $cleanStateRaw = $this->plugin->getSetting(S3StoragePlugin::SITE_CONTEXT, 'cleanLocalState') ?: [];
+        $cleanLastId = (int) ($cleanStateRaw[S3StorageMigrator::STATE_LAST_FILE_ID] ?? 0);
+        $cleanRemaining = (int) Capsule::table('files')->where('file_id', '>', $cleanLastId)->count();
+        $cleanDone = max(0, $total - $cleanRemaining);
+        $cleanPct = $total > 0 ? (int) round($cleanDone * 100 / $total) : 0;
+
+        $baseUrl = (string) $request->getBaseUrl();
+        $urlParts = parse_url($baseUrl);
+        $originScheme = (string) ($urlParts['scheme'] ?? 'https');
+        $originHost = (string) ($urlParts['host'] ?? 'your-ojs-domain.example');
+        $originPort = isset($urlParts['port']) ? ':' . (int) $urlParts['port'] : '';
+        $siteOrigin = $originScheme . '://' . $originHost . $originPort;
+
         $templateMgr->assign([
             'pluginName' => $this->plugin->getName(),
             'hasSecretKey' => $hasSecretKey,
+            'siteOrigin' => $siteOrigin,
+            'corsPolicyJson' => S3StoragePlugin::buildCorsPolicyJson($siteOrigin),
             'providerPresets' => [
                 'custom' => __('plugins.generic.s3Storage.settings.provider.custom'),
                 'cloudflare_r2' => __('plugins.generic.s3Storage.settings.provider.cloudflare_r2'),
@@ -215,6 +242,28 @@ class S3StorageSettingsForm extends Form
                 'remaining' => $remaining,
                 'done' => $done,
                 'pct' => $pct,
+            ],
+            'cleanState' => [
+                'lastFileId' => $cleanLastId,
+                'localDeleted' => (int) ($cleanStateRaw[S3StorageMigrator::STATE_LOCAL_DELETED] ?? 0),
+                'inCloud' => (int) ($cleanStateRaw[S3StorageMigrator::STATE_IN_CLOUD] ?? 0),
+                'skipped' => (int) ($cleanStateRaw[S3StorageMigrator::STATE_SKIPPED] ?? 0),
+                'errorCount' => (int) ($cleanStateRaw[S3StorageMigrator::STATE_ERROR_COUNT] ?? 0),
+                'finished' => (bool) ($cleanStateRaw[S3StorageMigrator::STATE_FINISHED] ?? false),
+                'total' => $total,
+                'done' => $cleanDone,
+                'pct' => $cleanPct,
+            ],
+            'restoreState' => [
+                'lastFileId' => $restoreLastId,
+                'downloaded' => (int) ($restoreStateRaw[S3StorageMigrator::STATE_DOWNLOADED] ?? 0),
+                'alreadyLocal' => (int) ($restoreStateRaw[S3StorageMigrator::STATE_ALREADY_LOCAL] ?? 0),
+                'errorCount' => (int) ($restoreStateRaw[S3StorageMigrator::STATE_ERROR_COUNT] ?? count($restoreErrors)),
+                'errorLines' => $restoreErrors,
+                'finished' => (bool) ($restoreStateRaw[S3StorageMigrator::STATE_FINISHED] ?? false),
+                'total' => $total,
+                'done' => $restoreDone,
+                'pct' => $restorePct,
             ],
         ]);
         return parent::fetch($request, $template, $display);
